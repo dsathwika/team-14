@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Event Details | {{ app_name }}{% endblock %}
+{% block page_heading %}Event Forensic Record: {{ event.event_uid }}{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+  <a href="{{ url_for('timeline.timeline_page') }}" class="btn btn-sm btn-outline-secondary">&larr; Back to Unified Timeline</a>
+  {% if evidence %}
+  <a href="{{ url_for('evidence.evidence_details_page', evidence_id=evidence.id) }}" class="btn btn-sm btn-outline-info">
+    Source Evidence: {{ evidence.evidence_uid }} ({{ evidence.original_filename }})
+  </a>
+  {% endif %}
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-lg-6">
+    <div class="forensic-card h-100">
+      <h2 class="forensic-card-title mb-3">Timestamp Provenance &amp; Normalization</h2>
+      <dl class="row small mb-0">
+        <dt class="col-sm-5 text-muted">Original Timestamp (Preserved)</dt>
+        <dd class="col-sm-7 mono">{{ event.original_timestamp or '(empty)' }}</dd>
+        <dt class="col-sm-5 text-muted">Original Timezone</dt>
+        <dd class="col-sm-7">{{ event.original_timezone or 'Unknown' }}</dd>
+        <dt class="col-sm-5 text-muted">Normalized UTC Timestamp</dt>
+        <dd class="col-sm-7 mono text-info">{{ event.normalized_timestamp_iso or 'Not convertible' }}</dd>
+        <dt class="col-sm-5 text-muted">Normalization Status</dt>
+        <dd class="col-sm-7">{{ event.timestamp_status }}</dd>
+        <dt class="col-sm-5 text-muted">Timezone Known</dt>
+        <dd class="col-sm-7">{{ 'Yes' if event.timezone_known else 'No (Requires Investigator Verification)' }}</dd>
+        {% if event.timestamp_assumption %}
+        <dt class="col-sm-5 text-muted">Explicit Assumption</dt>
+        <dd class="col-sm-7 text-warning">{{ event.timestamp_assumption }}</dd>
+        {% endif %}
+        {% if event.timestamp_error %}
+        <dt class="col-sm-5 text-muted">Parsing Error</dt>
+        <dd class="col-sm-7 text-danger">{{ event.timestamp_error }}</dd>
+        {% endif %}
+      </dl>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="forensic-card h-100">
+      <h2 class="forensic-card-title mb-3">Extracted Event Attributes</h2>
+      <dl class="row small mb-0">
+        <dt class="col-sm-4 text-muted">Event Type</dt>
+        <dd class="col-sm-8">{{ event.event_type }} (Severity: {{ event.severity }})</dd>
+        <dt class="col-sm-4 text-muted">Source / OS</dt>
+        <dd class="col-sm-8">{{ event.source_type }} / {{ event.operating_system }}</dd>
+        <dt class="col-sm-4 text-muted">Username</dt>
+        <dd class="col-sm-8 mono">{{ event.username or '-' }}</dd>
+        <dt class="col-sm-4 text-muted">IP Address</dt>
+        <dd class="col-sm-8 mono">{{ event.ip_address or '-' }}</dd>
+        <dt class="col-sm-4 text-muted">Hostname</dt>
+        <dd class="col-sm-8 mono">{{ event.hostname or '-' }}</dd>
+        <dt class="col-sm-4 text-muted">Process / PID</dt>
+        <dd class="col-sm-8 mono">{{ event.process_name or '-' }} (PID: {{ event.process_id or '-' }})</dd>
+        <dt class="col-sm-4 text-muted">Description</dt>
+        <dd class="col-sm-8">{{ event.event_description }}</dd>
+      </dl>
+    </div>
+  </div>
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-lg-6">
+    <div class="forensic-card h-100">
+      <h2 class="forensic-card-title mb-2">Linked Anomaly Indicators ({{ anomalies|length }})</h2>
+      {% for a in anomalies %}
+      <div class="forensic-warning small mb-2">
+        <strong>{{ a.anomaly_uid }} &mdash; {{ a.category }} [{{ a.severity }}]</strong>
+        <p class="mb-1 mt-1">{{ a.explanation }}</p>
+        <div class="text-muted">Rule: {{ a.detection_rule }} | Review: {{ a.verification_status }}</div>
+      </div>
+      {% else %}
+      <p class="small text-muted mb-0">No anomaly indicators linked to this event.</p>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="forensic-card h-100">
+      <h2 class="forensic-card-title mb-2">Linked Cross-Source Correlations ({{ correlations|length }})</h2>
+      {% for c in correlations %}
+      <div class="forensic-notice small mb-2">
+        <strong>{{ c.correlation_uid }}</strong> &mdash; {{ c.rule }} ({{ c.identifier }})
+      </div>
+      {% else %}
+      <p class="small text-muted mb-0">This event is not part of a cross-source correlation group.</p>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+<div class="forensic-card">
+  <h2 class="forensic-card-title mb-2">Raw Source Record &amp; Additional Metadata</h2>
+  <div class="row g-3">
+    <div class="col-lg-6">
+      <div class="small text-muted mb-1">Original Raw Record</div>
+      <div class="code-block">{{ event.raw_record or 'Not available' }}</div>
+    </div>
+    <div class="col-lg-6">
+      <div class="small text-muted mb-1">Additional Extracted Metadata</div>
+      <div class="code-block">{{ event.additional_metadata | tojson(indent=2) }}</div>
+    </div>
+  </div>
+</div>
+{% endblock %}

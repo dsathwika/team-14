@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Investigation Reports | {{ app_name }}{% endblock %}
+{% block page_heading %}Forensic Investigation Reports &amp; Exports{% endblock %}
+
+{% block content %}
+<div class="row g-4 mb-4">
+  <div class="col-lg-6">
+    <div class="forensic-card h-100">
+      <h2 class="forensic-card-title mb-3">Generate PDF Investigation Report (ReportLab)</h2>
+      <form id="pdfReportForm">
+        <div class="mb-2">
+          <label for="pdfTitle" class="form-label">Report Title</label>
+          <input type="text" id="pdfTitle" class="form-control form-control-sm" value="Digital Forensic Timeline Investigation Report" required>
+        </div>
+        <div class="mb-2">
+          <label for="pdfInvestigator" class="form-label">Investigator Name</label>
+          <input type="text" id="pdfInvestigator" class="form-control form-control-sm" value="{{ default_investigator }}" required>
+        </div>
+        <div class="mb-2">
+          <label for="pdfNotes" class="form-label">Investigator Verification Notes (Human Conclusions)</label>
+          <textarea id="pdfNotes" class="form-control form-control-sm" rows="3" placeholder="Document verified conclusions separately from automated system indicators..."></textarea>
+        </div>
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" id="pdfIncludeDemo" checked>
+          <label class="form-check-label small" for="pdfIncludeDemo">Include demonstration dataset records in report</label>
+        </div>
+        <button type="submit" id="btnGenPdf" class="btn btn-sm btn-primary">Generate PDF Report</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="forensic-card h-100">
+      <h2 class="forensic-card-title mb-3">Export Investigation Data to CSV (Pandas)</h2>
+      <form id="csvExportForm">
+        <div class="mb-2">
+          <label for="csvExportType" class="form-label">Export Dataset</label>
+          <select id="csvExportType" class="form-select form-select-sm">
+            <option value="all_events">All Extracted &amp; Normalized Events</option>
+            <option value="anomalies">Timestamp Anomaly Findings</option>
+            <option value="correlations">Cross-Source Correlation Groups</option>
+            <option value="evidence_inventory">Evidence Inventory &amp; SHA-256 Hashes</option>
+          </select>
+        </div>
+        <div class="mb-2">
+          <label for="csvInvestigator" class="form-label">Investigator Name</label>
+          <input type="text" id="csvInvestigator" class="form-control form-control-sm" value="{{ default_investigator }}" required>
+        </div>
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" id="csvIncludeDemo" checked>
+          <label class="form-check-label small" for="csvIncludeDemo">Include demonstration dataset records</label>
+        </div>
+        <button type="submit" id="btnGenCsv" class="btn btn-sm btn-outline-info">Export CSV File</button>
+      </form>
+      <div class="forensic-notice small mt-3">
+        Tip: To export a <em>filtered</em> timeline slice, apply your filters on the <a href="{{ url_for('timeline.timeline_page') }}" class="link-info">Unified Timeline</a> page and click <strong>Export Filtered CSV</strong>.
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="forensic-card">
+  <div class="forensic-card-header">
+    <h2 class="forensic-card-title">Generated Report Archive</h2>
+  </div>
+  <div tabindex="0" role="region" aria-label="Generated reports table" class="table-wrapper">
+    <table class="forensic-table">
+      <thead>
+        <tr>
+          <th>Report ID</th>
+          <th>Title</th>
+          <th>Format / Scope</th>
+          <th>Investigator</th>
+          <th>SHA-256 Digest</th>
+          <th>Generated At</th>
+          <th>Download</th>
+        </tr>
+      </thead>
+      <tbody id="reportsTableBody">
+        <tr><td colspan="7" class="text-center text-muted py-4">Loading report archive...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/reports.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Investigator Session | {{ app_name }}{% endblock %}
+{% block page_heading %}Local Investigator Session Entry{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-6 col-lg-5">
+    <div class="forensic-card">
+      <h2 class="forensic-card-title mb-2">Investigator Attribution Profile</h2>
+      <p class="small text-muted mb-3">
+        Set your investigator identity and case reference for audit logs and generated forensic reports.
+      </p>
+      {% if error %}
+      <div class="alert alert-danger py-2 small">{{ error }}</div>
+      {% endif %}
+      <form method="POST" action="{{ url_for('dashboard.login') }}">
+        <div class="mb-3">
+          <label for="investigator_name" class="form-label">Investigator Name</label>
+          <input type="text" class="form-control" id="investigator_name" name="investigator_name" value="{{ current_name }}" required>
+        </div>
+        <div class="mb-3">
+          <label for="investigator_role" class="form-label">Role / Unit</label>
+          <input type="text" class="form-control" id="investigator_role" name="investigator_role" value="{{ current_role }}">
+        </div>
+        <div class="mb-3">
+          <label for="case_reference" class="form-label">Case Reference ID</label>
+          <input type="text" class="form-control mono" id="case_reference" name="case_reference" value="{{ current_case }}">
+        </div>
+        {% if pin_required %}
+        <div class="mb-3">
+          <label for="access_pin" class="form-label">Access PIN</label>
+          <input type="password" class="form-control" id="access_pin" name="access_pin" required>
+        </div>
+        {% endif %}
+        <button type="submit" class="btn btn-primary w-100">Enter Investigation Workspace</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

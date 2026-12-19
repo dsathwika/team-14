@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Error {{ code }} | {{ app_name }}{% endblock %}
+{% block page_heading %}Request Error ({{ code }}){% endblock %}
+
+{% block content %}
+<div class="forensic-card">
+  <h2 class="h5 text-danger mb-2">Error {{ code }}</h2>
+  <p class="text-secondary mb-3">{{ message }}</p>
+  <a href="{{ url_for('dashboard.index') }}" class="btn btn-sm btn-primary">Return to Dashboard</a>
+</div>
+{% endblock %}

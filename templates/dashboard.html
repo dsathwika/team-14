@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block title %}Dashboard | {{ app_name }}{% endblock %}
+{% block page_heading %}Investigation Dashboard{% endblock %}
+
+{% block content %}
+<div class="forensic-notice mb-4 d-flex justify-content-between align-items-center flex-wrap gap-2">
+  <div>
+    <strong>Forensic Integrity Notice:</strong> All figures below are computed directly from SQLite investigation records.
+    Original uploaded evidence files are preserved untouched and verified via SHA-256.
+  </div>
+  <div class="d-flex gap-2">
+    <a href="{{ url_for('timeline.timeline_page') }}" class="btn btn-sm btn-outline-primary">Open Unified Timeline</a>
+    <a href="{{ url_for('reports.reports_page') }}" class="btn btn-sm btn-outline-light">Generate Report</a>
+  </div>
+</div>
+
+<!-- KPI Row -->
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="stat-card">
+      <div class="stat-label">Evidence Files</div>
+      <div class="stat-value" id="kpiEvidenceCount">-</div>
+      <div class="stat-sub">Uploaded &amp; tracked</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="stat-card">
+      <div class="stat-label">Extracted Events</div>
+      <div class="stat-value" id="kpiEventsCount">-</div>
+      <div class="stat-sub">Unified event schema</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="stat-card">
+      <div class="stat-label">Processed OK</div>
+      <div class="stat-value text-success" id="kpiProcessedCount">-</div>
+      <div class="stat-sub">Valid normalized records</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="stat-card">
+      <div class="stat-label">Rejected Records</div>
+      <div class="stat-value text-warning" id="kpiRejectedCount">-</div>
+      <div class="stat-sub">Logged, not discarded</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="stat-card">
+      <div class="stat-label">Timestamp Anomalies</div>
+      <div class="stat-value text-danger" id="kpiAnomaliesCount">-</div>
+      <div class="stat-sub">Require verification</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="stat-card">
+      <div class="stat-label">Correlation Groups</div>
+      <div class="stat-value text-info" id="kpiCorrelationsCount">-</div>
+      <div class="stat-sub">Cross-source links</div>
+    </div>
+  </div>
+</div>
+
+<!-- Charts Row -->
+<div class="row g-3 mb-4">
+  <div class="col-lg-6">
+    <div class="forensic-card h-100">
+      <div class="forensic-card-header">
+        <h2 class="forensic-card-title">Timeline Activity Overview (UTC Buckets)</h2>
+      </div>
+      <div style="height: 240px;">
+        <canvas id="chartTimelineOverview"></canvas>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-3">
+    <div class="forensic-card h-100">
+      <div class="forensic-card-header">
+        <h2 class="forensic-card-title">Events by Source</h2>
+      </div>
+      <div style="height: 240px;">
+        <canvas id="chartSourceDist"></canvas>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-3">
+    <div class="forensic-card h-100">
+      <div class="forensic-card-header">
+        <h2 class="forensic-card-title">Events by Severity</h2>
+      </div>
+      <div style="height: 240px;">
+        <canvas id="chartSeverityDist"></canvas>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Evidence Status & Recent Activity -->
+<div class="row g-3">
+  <div class="col-lg-7">
+    <div class="forensic-card h-100">
+      <div class="forensic-card-header">
+        <h2 class="forensic-card-title">Evidence Processing Status</h2>
+        <a href="{{ url_for('evidence.evidence_list_page') }}" class="btn btn-sm btn-outline-secondary">Manage All</a>
+      </div>
+      <div tabindex="0" role="region" aria-label="Evidence processing status table" class="table-wrapper">
+        <table class="forensic-table">
+          <thead>
+            <tr>
+              <th>Evidence ID</th>
+              <th>Filename</th>
+              <th>Source / OS</th>
+              <th>Status</th>
+              <th>Processed / Rejected</th>
+              <th>Integrity</th>
+            </tr>
+          </thead>
+          <tbody id="dashboardEvidenceBody">
+            <tr><td colspan="6" class="text-muted text-center py-4">Loading evidence inventory...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-5">
+    <div class="forensic-card h-100">
+      <div class="forensic-card-header">
+        <h2 class="forensic-card-title">Recent Investigation Activity</h2>
+        <a href="{{ url_for('dashboard.settings') }}" class="btn btn-sm btn-outline-secondary">Full Audit Log</a>
+      </div>
+      <div tabindex="0" role="region" aria-label="Recent investigation activity" class="table-wrapper">
+        <table class="forensic-table">
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Action</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody id="dashboardActivityBody">
+            <tr><td colspan="3" class="text-muted text-center py-4">Loading audit activity...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+{% endblock %}

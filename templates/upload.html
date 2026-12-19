@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Upload Evidence | {{ app_name }}{% endblock %}
+{% block page_heading %}Evidence Upload &amp; Ingestion{% endblock %}
+
+{% block content %}
+<div class="row g-4">
+  <div class="col-lg-8">
+    <div class="forensic-card">
+      <h2 class="forensic-card-title mb-2">Upload Digital Evidence Sources</h2>
+      <p class="small text-muted mb-3">
+        Supported formats:
+        {% for ext in allowed_extensions %}
+          <span class="badge-pill badge-info mono">.{{ ext }}</span>
+        {% endfor %}
+        &nbsp;|&nbsp; Max file size: <strong>{{ max_upload_mb }} MB</strong> per upload.
+      </p>
+
+      <form id="uploadEvidenceForm" enctype="multipart/form-data">
+        <div id="uploadDropzone" class="dropzone mb-3" tabindex="0" role="button" aria-label="Select or drag and drop evidence files">
+          <div class="fw-semibold mb-1">Drag &amp; drop evidence files here, or click to browse</div>
+          <div class="small text-muted">Windows EVTX (.evtx), Linux auth/syslog (.log, .txt), CSV event exports (.csv)</div>
+          <input type="file" id="evidenceFileInput" name="files" multiple class="d-none" accept=".evtx,.log,.txt,.csv">
+        </div>
+
+        <div id="selectedFilesPreview" class="mb-3 small text-secondary"></div>
+
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" id="includeMetadataEvents" checked>
+          <label class="form-check-label small" for="includeMetadataEvents">
+            Extract filesystem MAC metadata timestamps as distinct timeline entries (clearly separated from log events)
+          </label>
+        </div>
+
+        <div class="d-flex gap-2 align-items-center">
+          <button type="submit" id="btnStartUpload" class="btn btn-primary">Ingest, Hash &amp; Analyze Evidence</button>
+          <a href="{{ url_for('evidence.evidence_list_page') }}" class="btn btn-outline-secondary">Back to Evidence List</a>
+        </div>
+      </form>
+
+      <div id="uploadResultsPanel" class="mt-4 d-none"></div>
+    </div>
+  </div>
+
+  <div class="col-lg-4">
+    <div class="forensic-card">
+      <h2 class="forensic-card-title mb-2">Forensic Ingestion Pipeline</h2>
+      <ol class="small text-secondary ps-3 mb-3">
+        <li class="mb-2"><strong>Validation:</strong> Extension, filename sanitization, and size verification prevent malformed paths or oversized uploads.</li>
+        <li class="mb-2"><strong>Preservation &amp; Hashing:</strong> Immediate SHA-256 calculation on preserved original file inside <code>uploads/</code>.</li>
+        <li class="mb-2"><strong>Isolated Working Copy:</strong> Parsing executes exclusively on a separate copy in <code>processed/</code>.</li>
+        <li class="mb-2"><strong>Error Transparency:</strong> Invalid lines/records are recorded in <code>ProcessingLogs</code> rather than silently discarded.</li>
+        <li><strong>Automatic Analysis:</strong> Timestamp normalization, anomaly detection, and cross-source correlation update automatically.</li>
+      </ol>
+      <div class="forensic-warning small">
+        Uploaded files are treated strictly as read-only data and are never executed.
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/upload.js') }}"></script>
+{% endblock %}

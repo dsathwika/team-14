@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Timestamp Anomalies | {{ app_name }}{% endblock %}
+{% block page_heading %}Timestamp Anomaly Analysis{% endblock %}
+
+{% block content %}
+<div class="forensic-warning mb-4">
+  <strong>Important Forensic Principle:</strong> Automatically detected timestamp anomalies are investigative
+  <em>indicators</em> requiring human verification &mdash; they do <strong>not</strong> by themselves prove clock tampering or malicious manipulation.
+  Possible causes include timezone misconfiguration, NTP drift, logging latency, or parsing edge cases.
+</div>
+
+<!-- Summary KPI & Controls -->
+<div class="row g-3 mb-4">
+  <div class="col-md-3">
+    <div class="stat-card">
+      <div class="stat-label">Total Indicators</div>
+      <div class="stat-value text-warning" id="anmTotalCount">-</div>
+      <div class="stat-sub">Across selected scope</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="forensic-card h-100">
+      <h2 class="forensic-card-title mb-2">Anomalies by Category</h2>
+      <div style="height: 165px;"><canvas id="chartAnomalyCategory"></canvas></div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="forensic-card h-100">
+      <h2 class="forensic-card-title mb-2">Severity Distribution</h2>
+      <div style="height: 165px;"><canvas id="chartAnomalySeverity"></canvas></div>
+    </div>
+  </div>
+  <div class="col-md-2">
+    <div class="forensic-card h-100 d-flex flex-column justify-content-between">
+      <div>
+        <h2 class="forensic-card-title mb-2">Detection Engine</h2>
+        <label for="anmClockThreshold" class="form-label">Clock Skew Threshold (sec)</label>
+        <input type="number" id="anmClockThreshold" class="form-control form-control-sm mb-2" value="{{ default_threshold }}" min="10">
+      </div>
+      <button type="button" id="btnRunAnomalyEngine" class="btn btn-sm btn-primary w-100">Re-Run Anomaly Scan</button>
+    </div>
+  </div>
+</div>
+
+<!-- Filters -->
+<div class="forensic-card mb-3">
+  <div class="row g-2 align-items-end">
+    <div class="col-md-3">
+      <label for="fltAnmEvidence" class="form-label">Evidence Source</label>
+      <select id="fltAnmEvidence" class="form-select form-select-sm">
+        <option value="">All Evidence Files</option>
+        {% for ev in evidences %}
+        <option value="{{ ev.id }}">{{ ev.filename }} ({{ ev.uid }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-3">
+      <label for="fltAnmCategory" class="form-label">Anomaly Category</label>
+      <select id="fltAnmCategory" class="form-select form-select-sm">
+        <option value="">All Categories</option>
+        <option value="INVALID_TIMESTAMP">Invalid Timestamp</option>
+        <option value="FUTURE_TIMESTAMP">Future Timestamp</option>
+        <option value="CHRONOLOGICAL_INCONSISTENCY">Chronological Inconsistency</option>
+        <option value="POTENTIAL_CLOCK_DISCREPANCY">Potential Clock Discrepancy</option>
+        <option value="MISSING_TIMEZONE">Missing Timezone Information</option>
+      </select>
+    </div>
+    <div class="col-md-2">
+      <label for="fltAnmSeverity" class="form-label">Severity</label>
+      <select id="fltAnmSeverity" class="form-select form-select-sm">
+        <option value="">All Severities</option>
+        <option value="CRITICAL">CRITICAL</option>
+        <option value="HIGH">HIGH</option>
+        <option value="MEDIUM">MEDIUM</option>
+        <option value="LOW">LOW</option>
+      </select>
+    </div>
+    <div class="col-md-2">
+      <label for="fltAnmStatus" class="form-label">Review Status</label>
+      <select id="fltAnmStatus" class="form-select form-select-sm">
+        <option value="">All Statuses</option>
+        <option value="UNVERIFIED">UNVERIFIED</option>
+        <option value="CONFIRMED">CONFIRMED</option>
+        <option value="EXPLAINED">EXPLAINED</option>
+        <option value="FALSE_POSITIVE">FALSE_POSITIVE</option>
+      </select>
+    </div>
+    <div class="col-md-2">
+      <button type="button" id="btnFilterAnomalies" class="btn btn-sm btn-outline-primary w-100">Filter Findings</button>
+    </div>
+  </div>
+</div>
+
+<!-- Findings Table -->
+<div class="forensic-card">
+  <div tabindex="0" role="region" aria-label="Timestamp anomalies table" class="table-wrapper">
+    <table class="forensic-table">
+      <thead>
+        <tr>
+          <th>Anomaly ID</th>
+          <th>Category &amp; Rule</th>
+          <th>Severity</th>
+          <th>Source &amp; Event</th>
+          <th>Observed vs Comparison</th>
+          <th>Explanation &amp; Verification Guidance</th>
+          <th>Review</th>
+        </tr>
+      </thead>
+      <tbody id="anomaliesTableBody">
+        <tr><td colspan="7" class="text-center text-muted py-4">Loading anomaly findings...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/anomalies.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Settings & Audit Log | {{ app_name }}{% endblock %}
+{% block page_heading %}Application Settings, Methodology &amp; Audit Log{% endblock %}
+
+{% block content %}
+<div class="row g-4 mb-4">
+  <div class="col-lg-6">
+    <div class="forensic-card h-100">
+      <h2 class="forensic-card-title mb-3">System Configuration</h2>
+      <dl class="row small mb-0">
+        <dt class="col-sm-5 text-muted">Application</dt>
+        <dd class="col-sm-7">{{ config_info.app_name }} (v{{ config_info.version }})</dd>
+        <dt class="col-sm-5 text-muted">Database Engine</dt>
+        <dd class="col-sm-7 mono">SQLite ({{ config_info.database_path }})</dd>
+        <dt class="col-sm-5 text-muted">Allowed Evidence Types</dt>
+        <dd class="col-sm-7 mono">{{ config_info.allowed_extensions | join(', ') }}</dd>
+        <dt class="col-sm-5 text-muted">Max Upload Limit</dt>
+        <dd class="col-sm-7">{{ config_info.max_upload_mb }} MB</dd>
+        <dt class="col-sm-5 text-muted">Default Correlation Window</dt>
+        <dd class="col-sm-7">{{ config_info.correlation_window_minutes }} minutes</dd>
+        <dt class="col-sm-5 text-muted">Clock Skew Threshold</dt>
+        <dd class="col-sm-7">{{ config_info.clock_discrepancy_threshold_seconds }} seconds</dd>
+        <dt class="col-sm-5 text-muted">Reference Time (UTC)</dt>
+        <dd class="col-sm-7 mono">{{ config_info.reference_time_utc }}</dd>
+        <dt class="col-sm-5 text-muted">Active Investigator</dt>
+        <dd class="col-sm-7">{{ config_info.investigator_name }}</dd>
+      </dl>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="forensic-card h-100">
+      <h2 class="forensic-card-title mb-3">Forensic Design Safeguards</h2>
+      <ul class="small text-secondary ps-3 mb-0">
+        <li class="mb-2"><strong>Original Timestamp Preservation:</strong> Raw timestamps are stored separately and never overwritten by UTC normalization.</li>
+        <li class="mb-2"><strong>Explicit Timezone Provenance:</strong> Naive timestamps are explicitly flagged <code>ASSUMED_UTC_FROM_NAIVE</code> rather than silently assumed UTC.</li>
+        <li class="mb-2"><strong>Evidence Isolation:</strong> Uploaded evidence is hashed immediately and copied to <code>processed/</code> before parsing.</li>
+        <li class="mb-2"><strong>Explainable Rules Only:</strong> Anomaly detection and correlation rely purely on transparent deterministic rules without black-box ML.</li>
+        <li><strong>Offline Operation:</strong> Runs locally with SQLite and vendored frontend assets requiring zero external cloud calls.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="forensic-card">
+  <div class="forensic-card-header">
+    <h2 class="forensic-card-title">Application Forensic Audit Log (Latest 50 Actions)</h2>
+  </div>
+  <div tabindex="0" role="region" aria-label="Application audit log table" class="table-wrapper">
+    <table class="forensic-table">
+      <thead>
+        <tr>
+          <th>Timestamp</th>
+          <th>Action</th>
+          <th>Actor</th>
+          <th>Target</th>
+          <th>Status</th>
+          <th>Details</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for log in audit_logs %}
+        <tr>
+          <td class="mono">{{ log.created_at }}</td>
+          <td class="mono">{{ log.action }}</td>
+          <td>{{ log.actor }}</td>
+          <td class="mono">{{ log.target_type }}:{{ log.target_id or '-' }}</td>
+          <td><span class="badge-pill {% if log.status == 'SUCCESS' %}badge-ok{% else %}badge-high{% endif %}">{{ log.status }}</span></td>
+          <td>{{ log.details }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted py-3">No audit entries recorded yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
