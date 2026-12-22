@@ -1,108 +1,237 @@
+
 {% extends "base.html" %}
-{% block title %}Event Details | {{ app_name }}{% endblock %}
-{% block page_heading %}Event Forensic Record: {{ event.event_uid }}{% endblock %}
+{% block title %}Evidence Details | {{ app_name }}{% endblock %}
+{% block page_heading %}Evidence Details: {{ evidence.evidence_uid }}{% endblock %}
 
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-  <a href="{{ url_for('timeline.timeline_page') }}" class="btn btn-sm btn-outline-secondary">&larr; Back to Unified Timeline</a>
-  {% if evidence %}
-  <a href="{{ url_for('evidence.evidence_details_page', evidence_id=evidence.id) }}" class="btn btn-sm btn-outline-info">
-    Source Evidence: {{ evidence.evidence_uid }} ({{ evidence.original_filename }})
-  </a>
-  {% endif %}
+  <div>
+    <a href="{{ url_for('evidence.evidence_list_page') }}" class="btn btn-sm btn-outline-secondary">&larr; Back to Evidence Inventory</a>
+  </div>
+  <div class="d-flex gap-2">
+    <button type="button" id="btnVerifySingleEvidence" data-id="{{ evidence.id }}" class="btn btn-sm btn-info">Verify SHA-256 Integrity</button>
+    <a href="{{ url_for('timeline.timeline_page') }}?evidence_id={{ evidence.id }}" class="btn btn-sm btn-primary">View Events in Timeline</a>
+  </div>
 </div>
+
+{% set counts = evidence.metadata.get('processing_counts', {}) %}
 
 <div class="row g-3 mb-4">
   <div class="col-lg-6">
     <div class="forensic-card h-100">
-      <h2 class="forensic-card-title mb-3">Timestamp Provenance &amp; Normalization</h2>
+      <h2 class="forensic-card-title mb-3">Evidence Metadata &amp; Cryptographic Integrity</h2>
       <dl class="row small mb-0">
-        <dt class="col-sm-5 text-muted">Original Timestamp (Preserved)</dt>
-        <dd class="col-sm-7 mono">{{ event.original_timestamp or '(empty)' }}</dd>
-        <dt class="col-sm-5 text-muted">Original Timezone</dt>
-        <dd class="col-sm-7">{{ event.original_timezone or 'Unknown' }}</dd>
-        <dt class="col-sm-5 text-muted">Normalized UTC Timestamp</dt>
-        <dd class="col-sm-7 mono text-info">{{ event.normalized_timestamp_iso or 'Not convertible' }}</dd>
-        <dt class="col-sm-5 text-muted">Normalization Status</dt>
-        <dd class="col-sm-7">{{ event.timestamp_status }}</dd>
-        <dt class="col-sm-5 text-muted">Timezone Known</dt>
-        <dd class="col-sm-7">{{ 'Yes' if event.timezone_known else 'No (Requires Investigator Verification)' }}</dd>
-        {% if event.timestamp_assumption %}
-        <dt class="col-sm-5 text-muted">Explicit Assumption</dt>
-        <dd class="col-sm-7 text-warning">{{ event.timestamp_assumption }}</dd>
-        {% endif %}
-        {% if event.timestamp_error %}
-        <dt class="col-sm-5 text-muted">Parsing Error</dt>
-        <dd class="col-sm-7 text-danger">{{ event.timestamp_error }}</dd>
-        {% endif %}
+        <dt class="col-sm-4 text-muted">Evidence ID</dt>
+        <dd class="col-sm-8 mono">{{ evidence.evidence_uid }} {% if evidence.is_demo %}<span class="badge-pill badge-demo">DEMO</span>{% endif %}</dd>
+
+        <dt class="col-sm-4 text-muted">Original Filename</dt>
+        <dd class="col-sm-8">{{ evidence.original_filename }}</dd>
+
+        <dt class="col-sm-4 text-muted">Detected Format</dt>
+        <dd class="col-sm-8">
+          {{ evidence.metadata.get('file_identification', {}).get('detected_format', 'Unknown') }}
+        </dd>
+
+        <dt class="col-sm-4 text-muted">Content Parser</dt>
+        <dd class="col-sm-8">
+          {% if counts.get('content_parser_status') == 'UNSUPPORTED' %}
+            <span class="text-warning">Not available for this format</span>
+          {% elif counts.get('content_parser_status') == 'ERROR' %}
+            <span class="text-danger">Parsing failed</span>
+          {% elif counts.get('content_parser_status') == 'COMPLETED' %}
+            <span class="text-success">Available and executed</span>
+          {% else %}
+            <span class="text-muted">Not recorded for this upload</span>
+          {% endif %}
+        </dd>
+
+        <dt class="col-sm-4 text-muted">Source Type / OS</dt>
+        <dd class="col-sm-8">{{ evidence.source_type }} / {{ evidence.operating_system }}</dd>
+
+        <dt class="col-sm-4 text-muted">File Size</dt>
+        <dd class="col-sm-8">{{ evidence.file_size }} bytes</dd>
+
+        <dt class="col-sm-4 text-muted">Upload Timestamp</dt>
+        <dd class="col-sm-8 mono">{{ evidence.upload_date }}</dd>
+
+        <dt class="col-sm-4 text-muted">SHA-256 Digest</dt>
+        <dd class="col-sm-8 mono text-break text-info">{{ evidence.sha256_hash }}</dd>
+
+        <dt class="col-sm-4 text-muted">Integrity Status</dt>
+        <dd class="col-sm-8" id="evidenceIntegrityStatus">
+          <span class="badge-pill {% if evidence.integrity_status == 'VERIFIED' %}badge-ok{% else %}badge-critical{% endif %}">
+            {{ evidence.integrity_status }}
+          </span>
+          <span class="small text-muted ms-2">Last checked: {{ evidence.hash_verified_at or 'N/A' }}</span>
+        </dd>
+
+        <dt class="col-sm-4 text-muted">Processing Status</dt>
+        <dd class="col-sm-8">{{ evidence.processing_status }}</dd>
       </dl>
+
+      <div id="verifyResultBox" class="mt-3"></div>
     </div>
   </div>
 
   <div class="col-lg-6">
     <div class="forensic-card h-100">
-      <h2 class="forensic-card-title mb-3">Extracted Event Attributes</h2>
+      <h2 class="forensic-card-title mb-3">Processing Summary</h2>
+
+      {% if counts %}
       <dl class="row small mb-0">
-        <dt class="col-sm-4 text-muted">Event Type</dt>
-        <dd class="col-sm-8">{{ event.event_type }} (Severity: {{ event.severity }})</dd>
-        <dt class="col-sm-4 text-muted">Source / OS</dt>
-        <dd class="col-sm-8">{{ event.source_type }} / {{ event.operating_system }}</dd>
-        <dt class="col-sm-4 text-muted">Username</dt>
-        <dd class="col-sm-8 mono">{{ event.username or '-' }}</dd>
-        <dt class="col-sm-4 text-muted">IP Address</dt>
-        <dd class="col-sm-8 mono">{{ event.ip_address or '-' }}</dd>
-        <dt class="col-sm-4 text-muted">Hostname</dt>
-        <dd class="col-sm-8 mono">{{ event.hostname or '-' }}</dd>
-        <dt class="col-sm-4 text-muted">Process / PID</dt>
-        <dd class="col-sm-8 mono">{{ event.process_name or '-' }} (PID: {{ event.process_id or '-' }})</dd>
-        <dt class="col-sm-4 text-muted">Description</dt>
-        <dd class="col-sm-8">{{ event.event_description }}</dd>
+        <dt class="col-sm-7 text-muted">Content Records Extracted</dt>
+        <dd class="col-sm-5 fw-semibold">{{ counts.get('content_records_extracted', 0) }}</dd>
+
+        <dt class="col-sm-7 text-muted">Filesystem Metadata Events</dt>
+        <dd class="col-sm-5 fw-semibold">{{ counts.get('metadata_events_extracted', 0) }}</dd>
+
+        <dt class="col-sm-7 text-muted">Total Events Stored</dt>
+        <dd class="col-sm-5 fw-semibold text-success">{{ counts.get('total_events_stored', evidence.processed_records) }}</dd>
+
+        <dt class="col-sm-7 text-muted">Rejected Records</dt>
+        <dd class="col-sm-5 fw-semibold text-warning">{{ counts.get('rejected_records', evidence.rejected_records) }}</dd>
       </dl>
+      {% else %}
+      <p class="small text-muted mb-2">
+        Separate content and metadata counts were not recorded for this older upload.
+      </p>
+      <dl class="row small mb-0">
+        <dt class="col-sm-7 text-muted">Total Events Stored</dt>
+        <dd class="col-sm-5">{{ evidence.processed_records }}</dd>
+
+        <dt class="col-sm-7 text-muted">Rejected Records</dt>
+        <dd class="col-sm-5">{{ evidence.rejected_records }}</dd>
+      </dl>
+      {% endif %}
+
+      {% if evidence.error_summary %}
+      <div class="forensic-warning small mt-3">
+        <strong>Processing information:</strong> {{ evidence.error_summary }}
+      </div>
+      {% endif %}
     </div>
   </div>
 </div>
 
 <div class="row g-3 mb-4">
-  <div class="col-lg-6">
-    <div class="forensic-card h-100">
-      <h2 class="forensic-card-title mb-2">Linked Anomaly Indicators ({{ anomalies|length }})</h2>
-      {% for a in anomalies %}
-      <div class="forensic-warning small mb-2">
-        <strong>{{ a.anomaly_uid }} &mdash; {{ a.category }} [{{ a.severity }}]</strong>
-        <p class="mb-1 mt-1">{{ a.explanation }}</p>
-        <div class="text-muted">Rule: {{ a.detection_rule }} | Review: {{ a.verification_status }}</div>
-      </div>
-      {% else %}
-      <p class="small text-muted mb-0">No anomaly indicators linked to this event.</p>
-      {% endfor %}
+  <div class="col-12">
+    <div class="forensic-card">
+      <h2 class="forensic-card-title mb-3">Filesystem Metadata (Container MAC Timestamps)</h2>
+      <p class="small text-muted mb-2">
+        These timestamps describe the stored evidence file, not necessarily the original file's internal event history.
+      </p>
+      <dl class="row small mb-0">
+        <dt class="col-sm-3 text-muted">Creation Time (UTC)</dt>
+        <dd class="col-sm-9 mono">{{ evidence.metadata.creation_time_utc or 'Unavailable' }}</dd>
+
+        <dt class="col-sm-3 text-muted">Creation Support Note</dt>
+        <dd class="col-sm-9">{{ evidence.metadata.creation_time_note or 'N/A' }}</dd>
+
+        <dt class="col-sm-3 text-muted">Modification Time (mtime)</dt>
+        <dd class="col-sm-9 mono">{{ evidence.metadata.modification_time_utc or 'N/A' }}</dd>
+
+        <dt class="col-sm-3 text-muted">Access Time (atime)</dt>
+        <dd class="col-sm-9 mono">{{ evidence.metadata.access_time_utc or 'N/A' }}</dd>
+
+        <dt class="col-sm-3 text-muted">Relative Evidence Path</dt>
+        <dd class="col-sm-9 mono">{{ evidence.metadata.relative_path or '-' }}</dd>
+      </dl>
     </div>
   </div>
+</div>
 
-  <div class="col-lg-6">
-    <div class="forensic-card h-100">
-      <h2 class="forensic-card-title mb-2">Linked Cross-Source Correlations ({{ correlations|length }})</h2>
-      {% for c in correlations %}
-      <div class="forensic-notice small mb-2">
-        <strong>{{ c.correlation_uid }}</strong> &mdash; {{ c.rule }} ({{ c.identifier }})
-      </div>
-      {% else %}
-      <p class="small text-muted mb-0">This event is not part of a cross-source correlation group.</p>
-      {% endfor %}
-    </div>
+<div class="forensic-card mb-4">
+  <h2 class="forensic-card-title mb-3">Processing &amp; Rejected Record Logs</h2>
+  <div tabindex="0" role="region" aria-label="Processing logs table" class="table-wrapper">
+    <table class="forensic-table">
+      <thead>
+        <tr>
+          <th>Timestamp</th>
+          <th>Stage</th>
+          <th>Status</th>
+          <th>Reference</th>
+          <th>Message / Raw Snippet</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for log in processing_logs %}
+        <tr>
+          <td class="mono">{{ log.created_at }}</td>
+          <td>{{ log.stage }}</td>
+          <td>
+            <span class="badge-pill {% if log.status == 'SUCCESS' %}badge-ok{% elif log.status == 'WARNING' or log.status == 'UNSUPPORTED' %}badge-medium{% else %}badge-critical{% endif %}">
+              {{ log.status }}
+            </span>
+          </td>
+          <td class="mono">{{ log.record_reference or '-' }}</td>
+          <td>
+            <div>{{ log.message }}</div>
+            {% if log.raw_snippet %}
+            <div class="code-block mt-1">{{ log.raw_snippet }}</div>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="text-center text-muted">No processing logs recorded.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
 </div>
 
 <div class="forensic-card">
-  <h2 class="forensic-card-title mb-2">Raw Source Record &amp; Additional Metadata</h2>
-  <div class="row g-3">
-    <div class="col-lg-6">
-      <div class="small text-muted mb-1">Original Raw Record</div>
-      <div class="code-block">{{ event.raw_record or 'Not available' }}</div>
-    </div>
-    <div class="col-lg-6">
-      <div class="small text-muted mb-1">Additional Extracted Metadata</div>
-      <div class="code-block">{{ event.additional_metadata | tojson(indent=2) }}</div>
-    </div>
+  <h2 class="forensic-card-title mb-3">Extracted Events Preview (First 25 Records)</h2>
+  <div tabindex="0" role="region" aria-label="Extracted events preview" class="table-wrapper">
+    <table class="forensic-table">
+      <thead>
+        <tr>
+          <th>Event UID</th>
+          <th>Event Type</th>
+          <th>Original Timestamp</th>
+          <th>Normalized UTC</th>
+          <th>Severity</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for ev in sample_events %}
+        <tr>
+          <td class="mono"><a href="{{ url_for('timeline.event_details_page', event_id=ev.id) }}" class="link-info">{{ ev.event_uid }}</a></td>
+          <td>{{ ev.event_type }}</td>
+          <td class="mono">{{ ev.original_timestamp or '-' }}</td>
+          <td class="mono">{{ ev.normalized_timestamp_iso or 'UNPARSEABLE' }}</td>
+          <td>{{ ev.severity }}</td>
+          <td>{{ ev.event_description }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted">No extracted events found for this evidence.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById("btnVerifySingleEvidence")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  const id = btn.dataset.id;
+  btn.disabled = true;
+  try {
+    const res = await window.ForensicUI.apiJson(`/api/evidence/${id}/verify`, { method: "POST" });
+    const v = res.verification;
+    const statusEl = document.getElementById("evidenceIntegrityStatus");
+    const box = document.getElementById("verifyResultBox");
+    const cls = v.verified ? "badge-ok" : "badge-critical";
+    statusEl.innerHTML = `<span class="badge-pill ${cls}">${window.ForensicUI.escapeHtml(v.status)}</span> <span class="small text-muted ms-2">Checked: ${window.ForensicUI.escapeHtml(v.checked_at)}</span>`;
+    box.innerHTML = `<div class="${v.verified ? 'forensic-notice' : 'forensic-warning'} small"><strong>${window.ForensicUI.escapeHtml(v.status)}:</strong> ${window.ForensicUI.escapeHtml(v.message)}<br><span class="mono">Recalculated: ${window.ForensicUI.escapeHtml(v.actual_sha256 || 'N/A')}</span></div>`;
+    window.ForensicUI.showToast(v.message, v.verified ? "success" : "error");
+  } catch (err) {
+    window.ForensicUI.showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
 {% endblock %}
