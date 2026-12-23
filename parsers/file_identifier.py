@@ -20,24 +20,6 @@ FILE_SIGNATURES = {
     b"ElfFile\x00": "Windows Event Log",
 }
 
-EXTENSION_FORMATS = {
-    ".evtx": "Windows Event Log",
-    ".csv": "CSV file",
-    ".log": "Log file",
-    ".txt": "Text file",
-    ".json": "JSON file",
-    ".xml": "XML file",
-    ".pdf": "PDF document",
-    ".db": "Database file",
-    ".sqlite": "SQLite database",
-    ".pcap": "PCAP network capture",
-    ".pcapng": "PCAPNG network capture",
-    ".zip": "ZIP archive",
-    ".png": "PNG image",
-    ".jpg": "JPEG image",
-    ".jpeg": "JPEG image",
-}
-
 
 def _is_probably_binary(content):
     """Check whether sampled content contains binary indicators."""
@@ -57,7 +39,7 @@ def _is_probably_binary(content):
 
 
 def _detect_json(path):
-    """Validate JSON using the complete file rather than a short sample."""
+    """Validate JSON using the complete file."""
 
     try:
         with path.open("r", encoding="utf-8-sig") as file:
@@ -69,7 +51,7 @@ def _detect_json(path):
 
 
 def _detect_xml(path):
-    """Validate XML content, including documents without declarations."""
+    """Validate XML content."""
 
     try:
         for _, element in ET.iterparse(path, events=("start",)):
@@ -92,6 +74,7 @@ def _detect_text_format(path):
             return None
 
         text = content.decode("utf-8-sig")
+
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -100,11 +83,11 @@ def _detect_text_format(path):
     if not stripped:
         return None
 
-    # JSON validation uses the entire file.
+    # JSON validation uses the complete file.
     if stripped.startswith(("{", "[")) and _detect_json(path):
         return "JSON file"
 
-    # XML validation supports documents without XML declarations.
+    # XML validation supports documents without declarations.
     if stripped.startswith("<") and _detect_xml(path):
         return "XML file"
 
@@ -139,11 +122,12 @@ def _detect_text_format(path):
     ):
         return "Log file"
 
-    return "Text file"
+    # Do not accept arbitrary readable text as forensic evidence.
+    return None
 
 
 def identify_file(file_path):
-    """Identify a file without deciding whether a parser is available."""
+    """Identify a file using signatures and validated content."""
 
     path = Path(file_path)
 
@@ -224,16 +208,8 @@ def identify_file(file_path):
             result["detected_format"] = detected
             result["identification_method"] = "Content analysis"
 
-    # 5. Extension fallback.
-    if result["identification_method"] == "Unable to identify":
-        detected = EXTENSION_FORMATS.get(path.suffix.lower())
-
-        if detected:
-            result["detected_format"] = detected
-            result["identification_method"] = "File extension"
-            result["notes"] = (
-                "Format inferred from extension; content not verified."
-            )
+    # No extension-only fallback. File extensions cannot establish
+    # that the uploaded content is actually a supported format.
 
     result["identified"] = result["detected_format"] not in (
         "Unknown file type",

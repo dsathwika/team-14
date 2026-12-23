@@ -1,147 +1,265 @@
 {% extends "base.html" %}
-{% block title %}Unified Timeline | {{ app_name }}{% endblock %}
-{% block page_heading %}Unified Chronological Forensic Timeline{% endblock %}
+{% block title %}Investigation Timeline | {{ app_name }}{% endblock %}
+{% block page_heading %}Investigation Timeline{% endblock %}
 
 {% block content %}
+
 <div class="forensic-card mb-3">
-  <form id="timelineFilterForm" class="row g-2 align-items-end">
-    <div class="col-md-3">
-      <label for="fltSearch" class="form-label">Search (Event ID, User, IP, PID, File, Desc)</label>
-      <input type="search" id="fltSearch" class="form-control form-control-sm" placeholder="e.g. j.carter, 198.51.100.44, 4820">
-    </div>
-    <div class="col-md-2">
-      <label for="fltStart" class="form-label">From (UTC ISO)</label>
-      <input type="datetime-local" id="fltStart" class="form-control form-control-sm">
-    </div>
-    <div class="col-md-2">
-      <label for="fltEnd" class="form-label">To (UTC ISO)</label>
-      <input type="datetime-local" id="fltEnd" class="form-control form-control-sm">
-    </div>
-    <div class="col-md-2">
-      <label for="fltSource" class="form-label">Evidence Source</label>
-      <select id="fltSource" class="form-select form-select-sm">
-        <option value="">All Sources</option>
-        {% for s in filter_options.source_types %}
-        <option value="{{ s }}">{{ s }}</option>
-        {% endfor %}
-      </select>
-    </div>
-    <div class="col-md-1">
-      <label for="fltOs" class="form-label">OS</label>
-      <select id="fltOs" class="form-select form-select-sm">
-        <option value="">All</option>
-        {% for o in filter_options.operating_systems %}
-        <option value="{{ o }}">{{ o }}</option>
-        {% endfor %}
-      </select>
-    </div>
-    <div class="col-md-2">
-      <label for="fltSeverity" class="form-label">Severity</label>
-      <select id="fltSeverity" class="form-select form-select-sm">
-        <option value="">All Severities</option>
-        {% for sev in filter_options.severities %}
-        <option value="{{ sev }}">{{ sev }}</option>
-        {% endfor %}
-      </select>
-    </div>
+  <div class="forensic-card-header">
+    <h2 class="forensic-card-title">Find Events</h2>
+  </div>
 
-    <div class="col-md-2">
-      <label for="fltEventType" class="form-label">Event Type</label>
-      <select id="fltEventType" class="form-select form-select-sm">
-        <option value="">All Event Types</option>
-        {% for et in filter_options.event_types %}
-        <option value="{{ et }}">{{ et }}</option>
-        {% endfor %}
-      </select>
-    </div>
-    <div class="col-md-2">
-      <label for="fltUsername" class="form-label">Username</label>
-      <input type="text" id="fltUsername" class="form-control form-control-sm" list="dlUsernames" placeholder="Any username">
-      <datalist id="dlUsernames">
-        {% for u in filter_options.usernames %}<option value="{{ u }}">{% endfor %}
-      </datalist>
-    </div>
-    <div class="col-md-2">
-      <label for="fltIp" class="form-label">IP Address</label>
-      <input type="text" id="fltIp" class="form-control form-control-sm" placeholder="e.g. 198.51.100.44">
-    </div>
-    <div class="col-md-2">
-      <label for="fltHost" class="form-label">Hostname</label>
-      <input type="text" id="fltHost" class="form-control form-control-sm" list="dlHosts" placeholder="Any host">
-      <datalist id="dlHosts">
-        {% for h in filter_options.hostnames %}<option value="{{ h }}">{% endfor %}
-      </datalist>
-    </div>
-    <div class="col-md-2">
-      <label for="fltEvidence" class="form-label">Evidence File</label>
-      <select id="fltEvidence" class="form-select form-select-sm">
-        <option value="">All Files</option>
-        {% for ev in filter_options.evidences %}
-        <option value="{{ ev.id }}">{{ ev.filename }} ({{ ev.evidence_uid }})</option>
-        {% endfor %}
-      </select>
-    </div>
-    <div class="col-md-2 d-flex gap-1">
-      <select id="fltOrder" class="form-select form-select-sm" aria-label="Sort order">
-        <option value="asc">Oldest &rarr; Newest</option>
-        <option value="desc">Newest &rarr; Oldest</option>
-      </select>
-    </div>
+  <form id="timelineFilterForm" class="p-3">
 
-    <div class="col-12 d-flex justify-content-between align-items-center pt-2 flex-wrap gap-2">
-      <div class="d-flex gap-2 align-items-center">
-        <button type="submit" class="btn btn-sm btn-primary">Apply Filters</button>
-        <button type="button" id="btnResetTimelineFilters" class="btn btn-sm btn-outline-secondary">Reset</button>
-        <button type="button" id="btnExportFilteredCsv" class="btn btn-sm btn-outline-info">Export Filtered CSV</button>
+    <div class="row g-3 align-items-end">
+
+      <div class="col-md-4">
+        <label for="fltSearch" class="form-label">Search events</label>
+        <input type="search" id="fltSearch"
+               class="form-control"
+               placeholder="Search user, IP, file or description">
       </div>
-      <div class="small text-muted" id="timelineResultSummary">Loading timeline...</div>
+
+      <div class="col-md-2">
+        <label for="fltStart" class="form-label">From</label>
+        <input type="datetime-local" id="fltStart"
+               class="form-control">
+      </div>
+
+      <div class="col-md-2">
+        <label for="fltEnd" class="form-label">To</label>
+        <input type="datetime-local" id="fltEnd"
+               class="form-control">
+      </div>
+
+      <div class="col-md-2">
+        <label for="fltSource" class="form-label">Source</label>
+        <select id="fltSource" class="form-select">
+          <option value="">All Sources</option>
+          {% for s in filter_options.source_types %}
+          <option value="{{ s }}">{{ s }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-md-2">
+        <label for="fltEvidence" class="form-label">Evidence File</label>
+        <select id="fltEvidence" class="form-select">
+          <option value="">All Files</option>
+          {% for ev in filter_options.evidences %}
+          <option value="{{ ev.id }}">{{ ev.filename }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
     </div>
+
+    <details class="mt-3">
+      <summary class="text-info" style="cursor:pointer;">
+        More filters
+      </summary>
+
+      <div class="row g-3 mt-1">
+
+        <div class="col-md-3">
+          <label for="fltOs" class="form-label">Operating System</label>
+          <select id="fltOs" class="form-select">
+            <option value="">All</option>
+            {% for o in filter_options.operating_systems %}
+            <option value="{{ o }}">{{ o }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="col-md-3">
+          <label for="fltSeverity" class="form-label">Severity</label>
+          <select id="fltSeverity" class="form-select">
+            <option value="">All Severities</option>
+            {% for sev in filter_options.severities %}
+            <option value="{{ sev }}">{{ sev }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="col-md-3">
+          <label for="fltEventType" class="form-label">Event Type</label>
+          <select id="fltEventType" class="form-select">
+            <option value="">All Event Types</option>
+            {% for et in filter_options.event_types %}
+            <option value="{{ et }}">{{ et }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="col-md-3">
+          <label for="fltUsername" class="form-label">Username</label>
+          <input type="text" id="fltUsername"
+                 class="form-control"
+                 list="dlUsernames"
+                 placeholder="Any username">
+          <datalist id="dlUsernames">
+            {% for u in filter_options.usernames %}
+            <option value="{{ u }}">
+            {% endfor %}
+          </datalist>
+        </div>
+
+        <div class="col-md-3">
+          <label for="fltIp" class="form-label">IP Address</label>
+          <input type="text" id="fltIp"
+                 class="form-control"
+                 placeholder="IP address">
+        </div>
+
+        <div class="col-md-3">
+          <label for="fltHost" class="form-label">Hostname</label>
+          <input type="text" id="fltHost"
+                 class="form-control"
+                 list="dlHosts"
+                 placeholder="Any hostname">
+          <datalist id="dlHosts">
+            {% for h in filter_options.hostnames %}
+            <option value="{{ h }}">
+            {% endfor %}
+          </datalist>
+        </div>
+
+        <div class="col-md-3">
+          <label for="fltOrder" class="form-label">Event Order</label>
+          <select id="fltOrder" class="form-select">
+            <option value="asc">Oldest First</option>
+            <option value="desc">Newest First</option>
+          </select>
+        </div>
+
+      </div>
+    </details>
+
+    <div class="d-flex flex-wrap gap-2 mt-3">
+      <button type="submit" class="btn btn-primary">
+        Apply Filters
+      </button>
+
+      <button type="button" id="btnResetTimelineFilters"
+              class="btn btn-outline-secondary">
+        Reset
+      </button>
+
+      <button type="button" id="btnExportFilteredCsv"
+              class="btn btn-outline-info">
+        Export CSV
+      </button>
+    </div>
+
   </form>
 </div>
 
-<!-- Visual Timeline -->
-<div class="forensic-card mb-3">
-  <div class="forensic-card-header">
-    <h2 class="forensic-card-title">Visual Chronological Timeline (UTC Normalized)</h2>
-    <div class="small text-muted">
-      Dashed items indicate timezone-unknown timestamps placed under provisional UTC assumption. Click any event bar to inspect.
+
+<div class="forensic-card">
+
+  <div class="forensic-card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+
+    <div>
+      <h2 class="forensic-card-title">Event Sequence</h2>
+      <div class="small text-muted">
+        Events arranged from oldest to newest, or newest to oldest.
+        All displayed normalized times are UTC.
+      </div>
     </div>
+
+    <div class="small text-muted" id="timelineResultSummary">
+      Loading events...
+    </div>
+
   </div>
-  <div id="visTimelineContainer"></div>
+
+  <div class="p-3">
+
+    <div id="timelineFeed">
+
+      <div class="text-center text-muted py-5">
+        Loading investigation events...
+      </div>
+
+    </div>
+
+    <div class="d-flex justify-content-between align-items-center mt-3 pt-3 border-top">
+
+      <button type="button" id="btnPrevPage"
+              class="btn btn-outline-secondary btn-sm">
+        Previous
+      </button>
+
+      <span id="timelinePageLabel" class="small text-muted">
+        Page 1 of 1
+      </span>
+
+      <button type="button" id="btnNextPage"
+              class="btn btn-outline-secondary btn-sm">
+        Next
+      </button>
+
+    </div>
+
+  </div>
+
 </div>
 
-<!-- Detailed Tabular Timeline -->
-<div class="forensic-card">
-  <div class="forensic-card-header">
-    <h2 class="forensic-card-title">Detailed Unified Event Records</h2>
-    <div class="d-flex gap-2 align-items-center">
-      <button type="button" id="btnPrevPage" class="btn btn-sm btn-outline-secondary">&larr; Prev</button>
-      <span id="timelinePageLabel" class="small text-secondary">Page 1 of 1</span>
-      <button type="button" id="btnNextPage" class="btn btn-sm btn-outline-secondary">Next &rarr;</button>
-    </div>
-  </div>
-  <div tabindex="0" role="region" aria-label="Unified timeline events table" class="table-wrapper">
-    <table class="forensic-table">
-      <thead>
-        <tr>
-          <th>Normalized UTC</th>
-          <th>Original Timestamp &amp; TZ</th>
-          <th>TZ Status</th>
-          <th>Source &amp; File</th>
-          <th>Event Type</th>
-          <th>Severity</th>
-          <th>Indicators (User / IP / Host / PID)</th>
-          <th>Description</th>
-          <th>Inspect</th>
-        </tr>
-      </thead>
-      <tbody id="timelineTableBody">
-        <tr><td colspan="9" class="text-center text-muted py-4">Loading unified timeline events...</td></tr>
-      </tbody>
-    </table>
-  </div>
-</div>
+
+<style>
+  .timeline-day {
+    font-weight: 600;
+    font-size: 0.95rem;
+    padding: 12px 0;
+    margin-top: 8px;
+    border-bottom: 1px solid var(--bs-border-color);
+  }
+
+  .timeline-event {
+    position: relative;
+    display: flex;
+    gap: 14px;
+    padding: 15px 8px;
+    border-bottom: 1px solid var(--bs-border-color);
+  }
+
+  .timeline-event:last-child {
+    border-bottom: none;
+  }
+
+  .timeline-event-marker {
+    flex: 0 0 12px;
+    width: 12px;
+    height: 12px;
+    margin-top: 6px;
+    border-radius: 50%;
+    background: var(--bs-info);
+  }
+
+  .timeline-event-content {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .timeline-event-time {
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color);
+    margin-bottom: 5px;
+  }
+
+  .timeline-event-description {
+    margin-top: 7px;
+    overflow-wrap: anywhere;
+  }
+
+  .timeline-event-meta {
+    font-size: 0.82rem;
+    color: var(--bs-secondary-color);
+  }
+</style>
+
 {% endblock %}
+
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/timeline.js') }}"></script>

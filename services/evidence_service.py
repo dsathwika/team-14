@@ -1,4 +1,3 @@
-
 """Evidence ingestion, validation, hashing, parsing orchestration, and sample loader."""
 
 from __future__ import annotations
@@ -248,11 +247,40 @@ def ingest_evidence_file(
 
     create_working_copy(original_dest, working_dest)
 
-    # 4. Identify the actual file format.
+    # 4. Identify and validate the actual file format.
 
     identification = identify_file(working_dest)
 
     detected_format = identification["detected_format"]
+
+    supported_evidence_formats = {
+        "Windows Event Log",
+        "CSV file",
+        "Log file",
+        "JSON file",
+        "XML file",
+        "PDF document",
+        "SQLite database",
+        "PCAP network capture",
+        "PCAPNG network capture",
+        "ZIP archive",
+        "PNG image",
+        "JPEG image",
+        "GIF image",
+    }
+
+    if (
+        not identification["identified"]
+        or detected_format not in supported_evidence_formats
+    ):
+        original_dest.unlink(missing_ok=True)
+        working_dest.unlink(missing_ok=True)
+
+        raise ValueError(
+            f"Unsupported evidence file: '{safe_name}'. "
+            f"Detected format: {detected_format}. "
+            "Upload a supported forensic log or file format."
+        )
 
     source_type, operating_system = _infer_source_and_os(
         detected_format,
@@ -385,7 +413,9 @@ def ingest_evidence_file(
             metadata_error = str(exc)
 
             if parse_error:
-                parse_error = f"{parse_error}; metadata extraction: {metadata_error}"
+                parse_error = (
+                    f"{parse_error}; metadata extraction: {metadata_error}"
+                )
             else:
                 parse_error = metadata_error
 
@@ -394,7 +424,10 @@ def ingest_evidence_file(
                     evidence_id=evidence.id,
                     stage="METADATA",
                     status="ERROR",
-                    message=f"Filesystem metadata event extraction failed: {metadata_error}",
+                    message=(
+                        "Filesystem metadata event extraction failed: "
+                        f"{metadata_error}"
+                    ),
                 )
             )
 
@@ -581,7 +614,8 @@ def ingest_evidence_file(
             status=parsing_status,
             message=(
                 f"Detected format: {detected_format}. "
-                f"Content parser: {processing_counts['content_parser_status']}. "
+                f"Content parser: "
+                f"{processing_counts['content_parser_status']}. "
                 f"Content records extracted: {content_records_extracted}. "
                 f"Filesystem metadata events: {metadata_events_extracted}. "
                 f"Total events stored: {total_events_stored}. "
