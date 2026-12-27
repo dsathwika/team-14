@@ -70,6 +70,31 @@
   </div>
 </div>
 
+{% set processing_counts = evidence.metadata.get('processing_counts', {}) %}
+{% if processing_counts %}
+<div class="forensic-card mb-4">
+  <h2 class="forensic-card-title mb-3">Processing Performance &amp; Progress</h2>
+  <dl class="row small mb-0">
+    <dt class="col-sm-4 text-muted">Current Status</dt>
+    <dd class="col-sm-8">{{ processing_counts.get('status', evidence.processing_status) }}</dd>
+    <dt class="col-sm-4 text-muted">File Size</dt>
+    <dd class="col-sm-8 mono">{{ evidence.file_size }} bytes</dd>
+    <dt class="col-sm-4 text-muted">Records Discovered</dt>
+    <dd class="col-sm-8">{{ processing_counts.get('records_discovered', evidence.total_records) }}</dd>
+    <dt class="col-sm-4 text-muted">Records Processed</dt>
+    <dd class="col-sm-8">{{ processing_counts.get('records_processed', evidence.processed_records) }}</dd>
+    <dt class="col-sm-4 text-muted">Records Successfully Stored</dt>
+    <dd class="col-sm-8 text-success">{{ processing_counts.get('records_stored', evidence.processed_records) }}</dd>
+    <dt class="col-sm-4 text-muted">Records Failed / Skipped</dt>
+    <dd class="col-sm-8 text-warning">{{ processing_counts.get('records_failed', evidence.rejected_records) }}</dd>
+    <dt class="col-sm-4 text-muted">Processing Duration</dt>
+    <dd class="col-sm-8">{{ processing_counts.get('duration_seconds', 0) }} seconds</dd>
+    <dt class="col-sm-4 text-muted">Insertion Batch Size</dt>
+    <dd class="col-sm-8">{{ processing_counts.get('batch_size', 'N/A') }}</dd>
+  </dl>
+</div>
+{% endif %}
+
 <div class="forensic-card mb-4">
   <h2 class="forensic-card-title mb-3">Processing &amp; Rejected Record Logs</h2>
   <div tabindex="0" role="region" aria-label="Processing logs table" class="table-wrapper">

@@ -1,12 +1,13 @@
-"""Windows Event Log (.evtx) parser using python-evtx with graceful error handling."""
+"""Incremental Windows EVTX parser using python-evtx binary nodes."""
 
 from __future__ import annotations
 
 import re
-import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import Evtx.Nodes as evtx_nodes
 from Evtx.Evtx import Evtx
 
 
@@ -38,22 +39,129 @@ KNOWN_WINDOWS_EVENT_TYPES = {
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 
-def _strip_ns(tag: str) -> str:
-    return tag.split("}", 1)[-1] if "}" in tag else tag
+def _node_value(node: Any, substitutions: list[Any]) -> str:
+    if isinstance(node, evtx_nodes.ValueNode):
+        children = node.children()
+        if children:
+            return str(children[0].string())
+        return ""
+
+    if isinstance(
+        node,
+        (
+            evtx_nodes.NormalSubstitutionNode,
+            evtx_nodes.ConditionalSubstitutionNode,
+        ),
+    ):
+        try:
+            return str(substitutions[node.index()].string())
+        except (IndexError, AttributeError):
+            return ""
+
+    if isinstance(node, evtx_nodes.CDataSectionNode):
+        return str(node.cdata())
+
+    if isinstance(node, evtx_nodes.EntityReferenceNode):
+        return str(node.entity_reference())
+
+    if isinstance(node, evtx_nodes.ProcessingInstructionDataNode):
+        return str(node.string())
+
+    return ""
 
 
-def _parse_evtx_xml(xml_str: str) -> dict[str, Any]:
-    """Extract normalized fields from a single EVTX XML record."""
-    root = ET.fromstring(xml_str)
-    system_el = None
-    event_data_el = None
+def _read_element(node: Any, substitutions: list[Any]) -> dict[str, Any]:
+    element = {
+        "tag": node.tag_name(),
+        "attributes": {},
+        "text": "",
+        "children": [],
+    }
 
-    for child in root:
-        name = _strip_ns(child.tag)
-        if name == "System":
-            system_el = child
-        elif name in ("EventData", "UserData"):
-            event_data_el = child
+    for child in node.children():
+        if isinstance(child, evtx_nodes.AttributeNode):
+            element["attributes"][child.attribute_name().string()] = _node_value(
+                child.attribute_value(),
+                substitutions,
+            )
+        elif isinstance(child, evtx_nodes.OpenStartElementNode):
+            element["children"].append(_read_element(child, substitutions))
+        elif isinstance(
+            child,
+            (
+                evtx_nodes.NormalSubstitutionNode,
+                evtx_nodes.ConditionalSubstitutionNode,
+            ),
+        ):
+            try:
+                substitution = substitutions[child.index()]
+            except IndexError:
+                continue
+
+            if isinstance(substitution, evtx_nodes.BXmlTypeNode):
+                sub_root = substitution.root()
+                sub_substitutions = sub_root.substitutions()
+                for sub_child in sub_root.template().children():
+                    if isinstance(
+                        sub_child,
+                        evtx_nodes.OpenStartElementNode,
+                    ):
+                        element["children"].append(
+                            _read_element(
+                                sub_child,
+                                sub_substitutions,
+                            )
+                        )
+            else:
+                element["text"] += _node_value(
+                    child,
+                    substitutions,
+                )
+        elif isinstance(
+            child,
+            (
+                evtx_nodes.ValueNode,
+                evtx_nodes.CDataSectionNode,
+                evtx_nodes.EntityReferenceNode,
+                evtx_nodes.ProcessingInstructionDataNode,
+            ),
+        ):
+            element["text"] += _node_value(child, substitutions)
+
+    return element
+
+
+def _find_child(element: dict[str, Any], tag: str) -> dict[str, Any] | None:
+    for child in element["children"]:
+        if child["tag"] == tag:
+            return child
+    return None
+
+
+def _find_text(element: dict[str, Any], tag: str) -> str | None:
+    child = _find_child(element, tag)
+    if child is None:
+        return None
+    return child["text"].strip() or None
+
+
+def _parse_evtx_record(record: Any, fallback_record_number: int) -> dict[str, Any]:
+    root = record.root()
+    substitutions = root.substitutions()
+    event_element = None
+
+    for child in root.template().children():
+        if isinstance(child, evtx_nodes.OpenStartElementNode):
+            event_element = _read_element(child, substitutions)
+            break
+
+    if event_element is None:
+        raise ValueError("EVTX record did not contain an Event element.")
+
+    system_element = _find_child(event_element, "System")
+    event_data_element = _find_child(event_element, "EventData")
+    if event_data_element is None:
+        event_data_element = _find_child(event_element, "UserData")
 
     event_id = None
     provider = None
@@ -65,46 +173,51 @@ def _parse_evtx_xml(xml_str: str) -> dict[str, Any]:
     process_id = None
     security_sid = None
 
-    if system_el is not None:
-        for elem in system_el:
-            tag = _strip_ns(elem.tag)
-            if tag == "Provider":
-                provider = elem.attrib.get("Name") or elem.attrib.get("EventSourceName")
-            elif tag == "EventID":
-                event_id = (elem.text or "").strip()
-            elif tag == "Level":
-                level_raw = (elem.text or "").strip()
-            elif tag == "TimeCreated":
-                timestamp = elem.attrib.get("SystemTime")
-            elif tag == "EventRecordID":
-                try:
-                    record_id = int((elem.text or "").strip())
-                except ValueError:
-                    record_id = None
-            elif tag == "Channel":
-                channel = (elem.text or "").strip()
-            elif tag == "Computer":
-                computer = (elem.text or "").strip()
-            elif tag == "Execution":
-                process_id = elem.attrib.get("ProcessID")
-            elif tag == "Security":
-                security_sid = elem.attrib.get("UserID")
+    if system_element is not None:
+        provider_element = _find_child(system_element, "Provider")
+        if provider_element is not None:
+            provider = (
+                provider_element["attributes"].get("Name")
+                or provider_element["attributes"].get("EventSourceName")
+            )
+
+        event_id = _find_text(system_element, "EventID")
+        level_raw = _find_text(system_element, "Level")
+
+        time_element = _find_child(system_element, "TimeCreated")
+        if time_element is not None:
+            timestamp = time_element["attributes"].get("SystemTime")
+
+        record_id_text = _find_text(system_element, "EventRecordID")
+        try:
+            record_id = int(record_id_text) if record_id_text else None
+        except ValueError:
+            record_id = None
+
+        channel = _find_text(system_element, "Channel")
+        computer = _find_text(system_element, "Computer")
+
+        execution_element = _find_child(system_element, "Execution")
+        if execution_element is not None:
+            process_id = execution_element["attributes"].get("ProcessID")
+
+        security_element = _find_child(system_element, "Security")
+        if security_element is not None:
+            security_sid = security_element["attributes"].get("UserID")
 
     data_fields: dict[str, str] = {}
     unnamed_values: list[str] = []
-    if event_data_el is not None:
-        for data_el in event_data_el.iter():
-            tag = _strip_ns(data_el.tag)
-            if tag in ("EventData", "UserData"):
+
+    if event_data_element is not None:
+        for data_element in event_data_element["children"]:
+            value = data_element["text"].strip()
+            if not value:
                 continue
-            val = (data_el.text or "").strip()
-            if not val:
-                continue
-            key = data_el.attrib.get("Name") or tag
+            key = data_element["attributes"].get("Name") or data_element["tag"]
             if key == "Data":
-                unnamed_values.append(val)
+                unnamed_values.append(value)
             else:
-                data_fields[key] = val
+                data_fields[key] = value
 
     username = (
         data_fields.get("TargetUserName")
@@ -113,7 +226,10 @@ def _parse_evtx_xml(xml_str: str) -> dict[str, Any]:
         or data_fields.get("AccountName")
         or security_sid
     )
-    if username in ("-", "SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE") and data_fields.get("TargetUserName") not in (None, "-"):
+    if (
+        username in ("-", "SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE")
+        and data_fields.get("TargetUserName") not in (None, "-")
+    ):
         username = data_fields.get("TargetUserName")
 
     ip_address = (
@@ -121,13 +237,11 @@ def _parse_evtx_xml(xml_str: str) -> dict[str, Any]:
         or data_fields.get("SourceAddress")
         or data_fields.get("ClientAddress")
     )
-    if ip_address in ("-", "::1", "127.0.0.1") and data_fields.get("IpAddress") not in (None, "-"):
-        pass
     if not ip_address:
-        for val in list(data_fields.values()) + unnamed_values:
-            m = IPV4_RE.search(val)
-            if m:
-                ip_address = m.group(0)
+        for value in list(data_fields.values()) + unnamed_values:
+            match = IPV4_RE.search(value)
+            if match:
+                ip_address = match.group(0)
                 break
 
     process_name = (
@@ -136,9 +250,16 @@ def _parse_evtx_xml(xml_str: str) -> dict[str, Any]:
         or data_fields.get("Application")
         or provider
     )
-    proc_id = data_fields.get("NewProcessId") or data_fields.get("ProcessId") or process_id
+    proc_id = (
+        data_fields.get("NewProcessId")
+        or data_fields.get("ProcessId")
+        or process_id
+    )
 
-    event_type = KNOWN_WINDOWS_EVENT_TYPES.get(str(event_id), f"WINDOWS_EVENT_{event_id or 'UNKNOWN'}")
+    event_type = KNOWN_WINDOWS_EVENT_TYPES.get(
+        str(event_id),
+        f"WINDOWS_EVENT_{event_id or 'UNKNOWN'}",
+    )
     severity = EVTX_LEVEL_MAP.get(str(level_raw), "INFO")
     if str(event_id) in {"4625", "1102", "104"} and severity == "INFO":
         severity = "HIGH"
@@ -153,22 +274,32 @@ def _parse_evtx_xml(xml_str: str) -> dict[str, Any]:
     if ip_address and ip_address != "-":
         summary_parts.append(f"IP={ip_address}")
     if data_fields:
-        preview = ", ".join(f"{k}={v}" for k, v in list(data_fields.items())[:5])
+        preview = ", ".join(
+            f"{key}={value}"
+            for key, value in list(data_fields.items())[:5]
+        )
         summary_parts.append(f"Details=[{preview}]")
     elif unnamed_values:
-        summary_parts.append(f"Details=[{', '.join(unnamed_values[:4])}]")
+        summary_parts.append(
+            f"Details=[{', '.join(unnamed_values[:4])}]"
+        )
 
-    # Windows EVTX SystemTime is stored as UTC FILETIME in binary specification
-    inherent_utc = bool(timestamp and not re.search(r"[+-]\d{2}:?\d{2}$", str(timestamp)))
+    inherent_utc = bool(
+        timestamp
+        and not re.search(r"[+-]\d{2}:?\d{2}$", str(timestamp))
+    )
 
+    raw_record = record.data().hex()
     return {
         "source_type": "windows_evtx",
         "operating_system": "Windows",
         "event_type": event_type,
-        "record_number": record_id,
+        "record_number": record_id or fallback_record_number,
         "timestamp": timestamp,
         "inherent_utc": inherent_utc,
-        "inherent_tz_label": "Windows EVTX SystemTime (UTC)" if inherent_utc else None,
+        "inherent_tz_label": (
+            "Windows EVTX SystemTime (UTC)" if inherent_utc else None
+        ),
         "username": None if username in (None, "-") else username,
         "ip_address": None if ip_address in (None, "-") else ip_address,
         "hostname": computer,
@@ -183,43 +314,52 @@ def _parse_evtx_xml(xml_str: str) -> dict[str, Any]:
             "security_sid": security_sid,
             "event_data": data_fields,
             "unnamed_data": unnamed_values,
+            "raw_record_format": "EVTX_BINARY_HEX",
         },
-        "raw_record": xml_str,
+        "raw_record": raw_record,
     }
 
 
-def parse_evtx_evidence(file_path: str | Path) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """
-    Parse a Windows .evtx binary log file using python-evtx.
-
-    Returns:
-        Tuple of (extracted_event_dicts, rejected_record_dicts).
-    """
+def iter_evtx_evidence(
+    file_path: str | Path,
+) -> Iterator[tuple[dict[str, Any] | None, dict[str, str] | None]]:
+    """Yield EVTX events incrementally with per-record rejection details."""
     path = Path(file_path)
     if not path.is_file():
         raise FileNotFoundError(f"EVTX file not found: {path}")
 
+    try:
+        with Evtx(str(path)) as evtx_log:
+            for record_number, record in enumerate(evtx_log.records(), start=1):
+                try:
+                    yield _parse_evtx_record(record, record_number), None
+                except Exception as exc:
+                    raw_data = record.data()
+                    yield None, {
+                        "record_reference": f"EVTX Record #{record_number}",
+                        "message": (
+                            "Failed to decode/parse EVTX record: "
+                            f"{exc}"
+                        ),
+                        "raw_snippet": raw_data[:300].hex(),
+                    }
+    except Exception as exc:
+        raise ValueError(
+            f"Invalid or corrupted Windows EVTX file '{path.name}': {exc}"
+        ) from exc
+
+
+def parse_evtx_evidence(
+    file_path: str | Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Compatibility API returning all parsed EVTX events and rejected records."""
     events: list[dict[str, Any]] = []
     rejected: list[dict[str, str]] = []
 
-    try:
-        with Evtx(str(path)) as evtx_log:
-            for idx, record in enumerate(evtx_log.records(), start=1):
-                try:
-                    xml_str = record.xml()
-                    parsed = _parse_evtx_xml(xml_str)
-                    if parsed.get("record_number") is None:
-                        parsed["record_number"] = idx
-                    events.append(parsed)
-                except Exception as rec_exc:
-                    rejected.append(
-                        {
-                            "record_reference": f"EVTX Record #{idx}",
-                            "message": f"Failed to decode/parse EVTX XML record: {rec_exc}",
-                            "raw_snippet": str(getattr(record, "data", lambda: b"")())[:300],
-                        }
-                    )
-    except Exception as file_exc:
-        raise ValueError(f"Invalid or corrupted Windows EVTX file '{path.name}': {file_exc}") from file_exc
+    for event, rejection in iter_evtx_evidence(file_path):
+        if event is not None:
+            events.append(event)
+        if rejection is not None:
+            rejected.append(rejection)
 
     return events, rejected

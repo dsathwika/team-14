@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
+import ipaddress
 import uuid
 from collections import defaultdict
-from itertools import combinations
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -13,9 +13,68 @@ from sqlalchemy.orm import Session
 from database.models import CorrelationGroup, CorrelationRelationship, Event
 
 
-GENERIC_IGNORED_USERNAMES = {"system", "local service", "network service", "anonymous logon", "-", "unknown"}
-GENERIC_IGNORED_IPS = {"127.0.0.1", "::1", "0.0.0.0", "-"}
-GENERIC_IGNORED_HOSTS = {"localhost", "unknown", "-"}
+GENERIC_IGNORED_USERNAMES = {
+    "-", "admin", "administrator", "anonymous", "anonymous logon",
+    "current user", "guest", "local service", "n/a", "none", "not available",
+    "null", "root", "service", "system", "unknown", "user",
+}
+GENERIC_IGNORED_HOSTS = {
+    "-", "computer", "desktop", "device", "host", "linux", "local",
+    "localhost", "localhost.localdomain", "machine", "n/a", "none",
+    "not available", "null", "server", "system", "unknown", "windows",
+}
+
+
+def _normalize_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = " ".join(str(value).strip().split()).casefold()
+    return normalized or None
+
+
+def _normalize_username(value: str | None) -> str | None:
+    normalized = _normalize_text(value)
+    if normalized in GENERIC_IGNORED_USERNAMES:
+        return None
+    return normalized
+
+
+def _normalize_ip(value: str | None) -> str | None:
+    normalized = _normalize_text(value)
+    if not normalized:
+        return None
+    try:
+        address = ipaddress.ip_address(normalized)
+    except ValueError:
+        return None
+    if (
+        address.is_unspecified
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_reserved
+    ):
+        return None
+    return address.compressed.casefold()
+
+
+def _normalize_hostname(value: str | None) -> str | None:
+    normalized = _normalize_text(value)
+    if normalized:
+        normalized = normalized.rstrip(".")
+    if normalized in GENERIC_IGNORED_HOSTS:
+        return None
+    return normalized
+
+
+def _normalize_process_id(value: str | None) -> str | None:
+    normalized = _normalize_text(value)
+    if not normalized or not normalized.isdigit():
+        return None
+    process_id = int(normalized)
+    if process_id <= 4:
+        return None
+    return str(process_id)
 
 
 def _corr_uid() -> str:
@@ -25,14 +84,12 @@ def _corr_uid() -> str:
 def _cluster_by_time_window(
     events: list[Event],
     window_seconds: int,
-) -> tuple[list[list[Event]], list[Event]]:
+) -> list[list[Event]]:
     """
     Partition events with normalized timestamps into sliding window clusters,
-    returning (timed_clusters, untimed_events).
+    returning only clusters with valid normalized timestamps.
     """
     timed = [e for e in events if e.normalized_timestamp is not None]
-    untimed = [e for e in events if e.normalized_timestamp is None]
-
     timed.sort(key=lambda e: e.normalized_timestamp)
     clusters: list[list[Event]] = []
     current_cluster: list[Event] = []
@@ -52,7 +109,7 @@ def _cluster_by_time_window(
     if current_cluster:
         clusters.append(current_cluster)
 
-    return clusters, untimed
+    return clusters
 
 
 def _reliability_for_events(events: list[Event]) -> tuple[str, str]:
@@ -95,7 +152,11 @@ def run_cross_source_correlation(
 
     events: list[Event] = (
         session.query(Event)
-        .filter(Event.source_type != "file_metadata")
+        .filter(
+            Event.source_type != "file_metadata",
+            Event.normalized_timestamp.isnot(None),
+            Event.timestamp_status.notin_(("INVALID", "MISSING")),
+        )
         .order_by(Event.normalized_timestamp.asc().nullslast(), Event.id.asc())
         .all()
     )
@@ -104,7 +165,7 @@ def run_cross_source_correlation(
         return []
 
     created_groups: list[CorrelationGroup] = []
-    seen_event_sets: set[tuple[str, str, tuple[int, ...]]] = set()
+    seen_event_sets: set[tuple[int, ...]] = set()
 
     def _register_group(
         *,
@@ -120,10 +181,9 @@ def run_cross_source_correlation(
             return
 
         event_ids_tuple = tuple(sorted(e.id for e in group_events))
-        dedup_key = (rule, f"{id_type}:{id_value.lower()}", event_ids_tuple)
-        if dedup_key in seen_event_sets:
+        if event_ids_tuple in seen_event_sets:
             return
-        seen_event_sets.add(dedup_key)
+        seen_event_sets.add(event_ids_tuple)
 
         reliability, conf_note = _reliability_for_events(group_events)
         timed = [e for e in group_events if e.normalized_timestamp is not None]
@@ -174,17 +234,58 @@ def run_cross_source_correlation(
 
         created_groups.append(grp)
 
-    # 1. Single-identifier rules across multiple evidence sources
+    # 1. Stronger multi-identifier rule (username + IP address).
+    pair_buckets: dict[tuple[str, str], list[Event]] = defaultdict(list)
+    pair_display: dict[tuple[str, str], tuple[str, str]] = {}
+    for ev in events:
+        username = _normalize_username(ev.username)
+        ip_address = _normalize_ip(ev.ip_address)
+        if not username or not ip_address:
+            continue
+        key = (username, ip_address)
+        pair_buckets[key].append(ev)
+        pair_display.setdefault(key, (ev.username.strip(), ev.ip_address.strip()))
+
+    for (username, ip_address), bucket_events in pair_buckets.items():
+        if len({e.evidence_id for e in bucket_events}) < 2:
+            continue
+        for cluster in _cluster_by_time_window(bucket_events, window_seconds):
+            if len({e.evidence_id for e in cluster}) < 2:
+                continue
+            display_user, display_ip = pair_display[(username, ip_address)]
+            _register_group(
+                rule="CORR_MULTI_ID_USER_AND_IP_SEQUENCE",
+                id_type="username+ip_address",
+                id_value=f"{display_user} @ {display_ip}",
+                matching_ids_dict={
+                    "username": display_user,
+                    "ip_address": display_ip,
+                },
+                group_events=cluster,
+                explanation=(
+                    f"{len(cluster)} events across "
+                    f"{len({e.evidence_id for e in cluster})} evidence files "
+                    f"match username='{display_user}' and IP address='{display_ip}' "
+                    f"within {time_window_minutes} minutes."
+                ),
+            )
+
+    # 2. Single-identifier rules across multiple evidence sources.
+    # Exact event sets already matched by the stronger pair rule are skipped.
     buckets: dict[tuple[str, str], list[Event]] = defaultdict(list)
     for ev in events:
-        if ev.username and ev.username.strip().lower() not in GENERIC_IGNORED_USERNAMES:
-            buckets[("username", ev.username.strip().lower())].append(ev)
-        if ev.ip_address and ev.ip_address.strip().lower() not in GENERIC_IGNORED_IPS:
-            buckets[("ip_address", ev.ip_address.strip().lower())].append(ev)
-        if ev.hostname and ev.hostname.strip().lower() not in GENERIC_IGNORED_HOSTS:
-            buckets[("hostname", ev.hostname.strip().lower())].append(ev)
-        if ev.process_id and ev.hostname:
-            pid_key = f"{ev.hostname.strip().lower()}:PID={ev.process_id.strip()}"
+        username = _normalize_username(ev.username)
+        ip_address = _normalize_ip(ev.ip_address)
+        hostname = _normalize_hostname(ev.hostname)
+        process_id = _normalize_process_id(ev.process_id)
+        if username:
+            buckets[("username", username)].append(ev)
+        if ip_address:
+            buckets[("ip_address", ip_address)].append(ev)
+        if hostname:
+            buckets[("hostname", hostname)].append(ev)
+        if hostname and process_id:
+            pid_key = f"{hostname}:PID={process_id}"
             buckets[("process_id", pid_key)].append(ev)
 
     rule_map = {
@@ -204,7 +305,7 @@ def run_cross_source_correlation(
         elif id_type == "hostname":
             display_val = next((e.hostname for e in bucket_events if e.hostname), id_val_key)
 
-        clusters, untimed = _cluster_by_time_window(bucket_events, window_seconds)
+        clusters = _cluster_by_time_window(bucket_events, window_seconds)
         for cluster in clusters:
             if len({e.evidence_id for e in cluster}) >= 2:
                 _register_group(
@@ -216,59 +317,6 @@ def run_cross_source_correlation(
                     explanation=(
                         f"{len(cluster)} events across {len({e.evidence_id for e in cluster})} evidence files "
                         f"share {id_type}='{display_val}' within a {time_window_minutes}-minute correlation window."
-                    ),
-                )
-
-        # Explicitly surface cross-source identifier matches when timestamps are missing/invalid
-        if untimed:
-            untimed_ev_ids = {e.evidence_id for e in untimed}
-            cross_anchors: list[Event] = []
-            seen_anchor_evids = set(untimed_ev_ids)
-            for candidate in bucket_events:
-                if candidate.evidence_id not in seen_anchor_evids:
-                    cross_anchors.append(candidate)
-                    seen_anchor_evids.add(candidate.evidence_id)
-            combined = untimed + cross_anchors
-            if len({e.evidence_id for e in combined}) >= 2:
-                _register_group(
-                    rule="CORR_IDENTIFIER_UNRELIABLE_TIMESTAMP",
-                    id_type=id_type,
-                    id_value=display_val,
-                    matching_ids_dict={id_type: display_val},
-                    group_events=combined,
-                    explanation=(
-                        f"Cross-source events share {id_type}='{display_val}', but one or more records have invalid/missing "
-                        "timestamps so time-window proximity could not be computed reliably."
-                    ),
-                )
-
-    # 2. Multi-identifier sequence rule (e.g., matching username + ip_address across sources)
-    pair_buckets: dict[tuple[str, str], list[Event]] = defaultdict(list)
-    for ev in events:
-        if (
-            ev.username
-            and ev.ip_address
-            and ev.username.strip().lower() not in GENERIC_IGNORED_USERNAMES
-            and ev.ip_address.strip().lower() not in GENERIC_IGNORED_IPS
-        ):
-            pair_buckets[(ev.username.strip().lower(), ev.ip_address.strip())].append(ev)
-
-    for (uname, ip_addr), bucket_events in pair_buckets.items():
-        if len({e.evidence_id for e in bucket_events}) < 2:
-            continue
-        clusters, _ = _cluster_by_time_window(bucket_events, window_seconds)
-        for cluster in clusters:
-            if len({e.evidence_id for e in cluster}) >= 2:
-                display_user = next((e.username for e in cluster if e.username), uname)
-                _register_group(
-                    rule="CORR_MULTI_ID_USER_AND_IP_SEQUENCE",
-                    id_type="username+ip_address",
-                    id_value=f"{display_user} @ {ip_addr}",
-                    matching_ids_dict={"username": display_user, "ip_address": ip_addr},
-                    group_events=cluster,
-                    explanation=(
-                        f"{len(cluster)} events across {len({e.evidence_id for e in cluster})} evidence files "
-                        f"match both username='{display_user}' and ip_address='{ip_addr}' within {time_window_minutes} minutes."
                     ),
                 )
 

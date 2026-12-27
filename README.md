@@ -4,7 +4,7 @@
 
 ## Introduction
 
-The **Digital Forensic Timeline Reconstruction System** is an offline, Python-based digital forensics workstation built with Flask, SQLite/SQLAlchemy, Pandas, `python-evtx`, ReportLab, Chart.js, and `vis-timeline`. It enables forensic investigators, cybersecurity analysts, and students to ingest heterogeneous digital evidence, preserve cryptographic chain-of-custody hashes, normalize timestamps to UTC without silently masking missing timezones, inspect a unified chronological timeline, detect rule-based timestamp anomaly indicators, correlate related cross-source events, and export structured PDF and CSV investigation reports.
+The **Digital Forensic Timeline Reconstruction System** is an offline, Python-based digital forensics workstation built with Flask, PostgreSQL/SQLAlchemy, Pandas, `python-evtx`, ReportLab, Chart.js, and `vis-timeline`. It enables forensic investigators, cybersecurity analysts, and students to ingest heterogeneous digital evidence, preserve cryptographic chain-of-custody hashes, normalize timestamps to UTC without silently masking missing timezones, inspect a unified chronological timeline, detect rule-based timestamp anomaly indicators, correlate related cross-source events, and export structured PDF and CSV investigation reports.
 
 ## Problem Statement
 
@@ -28,11 +28,11 @@ Digital forensic investigations require analyzing evidence collected across Wind
 - **Unified Chronological Timeline**: Interactive `vis-timeline` visualization + paginated/filterable data table + dedicated Event Details view + native accessible quick-inspector modal.
 - **Timestamp Anomaly Analysis**: 5 deterministic detection rules, category/severity charts, and investigator verification workflow (`UNVERIFIED`, `CONFIRMED`, `EXPLAINED`, `FALSE_POSITIVE`).
 - **Cross-Source Correlation**: Identifier-driven clustering across distinct evidence files with interactive SVG relationship graph and reliability grading (`RELIABLE`, `PARTIAL_ASSUMPTION`, `UNRELIABLE`).
-- **Investigation Dashboard & Reporting**: Real-time SQLite metrics via Chart.js, PDF executive/technical reports, and CSV dataset exports.
+- **Investigation Dashboard & Reporting**: Real-time PostgreSQL metrics via Chart.js, PDF executive/technical reports, and CSV dataset exports.
 
 ## Technology Stack
 
-- **Backend**: Python 3, Flask (Blueprints), SQLAlchemy, SQLite
+- **Backend**: Python 3, Flask (Blueprints), SQLAlchemy, PostgreSQL
 - **Data & Forensics**: Pandas, `python-evtx`, `python-dateutil`, `hashlib`, `pathlib`, `os`, `datetime`
 - **Frontend**: HTML5, CSS3, Bootstrap 5, JavaScript, Chart.js, `vis-timeline` (vendored locally for 100% offline execution)
 - **Reporting & Testing**: ReportLab, Pandas, `pytest`
@@ -107,6 +107,16 @@ python -m venv .venv
 pip install -r requirements.txt
 copy .env.example .env
 ```
+
+Configure `DATABASE_URL` in `.env` with the PostgreSQL connection string. To migrate
+the existing SQLite evidence database into PostgreSQL:
+
+```powershell
+.\.venv\Scripts\python.exe migrate_data.py
+```
+
+The migration preserves existing PostgreSQL records and adds the SQLite evidence
+records, events, processing logs, anomalies, correlations, and audit records.
 
 ## Execution Instructions
 

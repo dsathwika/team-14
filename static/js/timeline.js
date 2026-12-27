@@ -53,6 +53,57 @@
         ) || "GENERAL_EVENT").toUpperCase();
     }
 
+    function getCategory(event) {
+        return String(getField(
+            event, "event_category", "event_type"
+        ) || "GENERAL_EVENT").toUpperCase();
+    }
+
+    function getCategoryLabel(event) {
+        return getField(event, "category_label") ||
+            getCategory(event).replaceAll("_", " ").toLowerCase();
+    }
+
+    function getRelevance(event) {
+        return getField(event, "investigation_relevance") || "UNKNOWN";
+    }
+
+    function getRelevanceLabel(event) {
+        return getField(event, "relevance_label") ||
+            getRelevance(event).replaceAll("_", " ").toLowerCase();
+    }
+
+    function getWhyItMatters(event) {
+        return getField(event, "why_it_matters") ||
+            "Interpretation unavailable from the available metadata.";
+    }
+
+    function getKeyDetails(event) {
+        const details = event.key_details;
+        return details && typeof details === "object" ? details : {};
+    }
+
+    function getProvider(event) {
+        return getField(event, "provider") || "";
+    }
+
+    function getChannel(event) {
+        return getField(event, "channel") || "";
+    }
+
+    function getEventId(event) {
+        return getField(event, "event_id") || "";
+    }
+
+    function getOriginalMessage(event) {
+        return getField(
+            event,
+            "original_message",
+            "message",
+            "raw_message"
+        ) || "";
+    }
+
     function getDescription(event) {
         return String(getField(
             event,
@@ -84,13 +135,16 @@
     function getTime(event) {
         return getField(
             event,
-            "normalized_timestamp_iso",
             "normalized_timestamp",
+            "normalized_timestamp_iso",
             "timestamp"
         );
     }
 
     function getFriendlyTitle(event) {
+        const presentationTitle = getField(event, "event_title");
+        if (presentationTitle) return presentationTitle;
+
         const type = getType(event);
         const raw = getDescription(event).toLowerCase();
 
@@ -141,10 +195,14 @@
         if (/created/.test(raw)) return "File created";
         if (/deleted/.test(raw)) return "File deleted";
 
-        return "Security event recorded";
+        return "Event recorded; interpretation unavailable";
     }
 
     function getFriendlyDescription(event) {
+        if (getField(event, "event_title")) {
+            return getDescription(event);
+        }
+
         const type = getType(event);
         const raw = getDescription(event);
         const lower = raw.toLowerCase();
@@ -212,7 +270,8 @@
             return "An event was imported from a CSV evidence file. Its original information is available in the event details.";
         }
 
-        return raw.replace(/^\[[^\]]+\]\s*/, "").trim();
+        return raw.replace(/^\[[^\]]+\]\s*/, "").trim() ||
+            "Event recorded; interpretation unavailable.";
     }
 
     function getTimestampExplanation(event) {
@@ -250,25 +309,33 @@
         return "verified";
     }
 
+    function parseUTCDate(input) {
+        if (!input) return null;
+
+        let candidate = String(input).trim();
+        if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(candidate)) {
+            candidate = candidate.replace(" ", "T") + "Z";
+        }
+
+        const date = new Date(candidate);
+        return Number.isNaN(date.getTime()) ? null : date;
+    }
+
     function formatTime(input) {
-        if (!input) return "Time unavailable";
+        const date = parseUTCDate(input);
+        if (!date) return "Time unavailable";
 
-        const date = new Date(input);
-        if (Number.isNaN(date.getTime())) return escapeHTML(input);
-
-        return date.toISOString()
-            .replace("T", " ")
-            .replace(".000Z", " UTC");
+        const iso = date.toISOString();
+        const [day, clock] = iso.split("T");
+        return `${day} · ${clock.slice(0, 8)} UTC`;
     }
 
     function getDay(event) {
         const time = getTime(event);
         if (!time) return "Date unavailable";
 
-        const date = new Date(time);
-        return Number.isNaN(date.getTime())
-            ? "Date unavailable"
-            : date.toISOString().slice(0, 10);
+        const date = parseUTCDate(time);
+        return date ? date.toISOString().slice(0, 10) : "Date unavailable";
     }
 
     function severityClass(event) {
@@ -276,80 +343,218 @@
             getField(event, "severity") || "INFO"
         ).toUpperCase();
 
-        if (severity === "CRITICAL" || severity === "HIGH") return "danger";
-        if (severity === "MEDIUM") return "warning";
-        if (severity === "LOW") return "info";
+        if (severity === "CRITICAL") return "critical";
+        if (severity === "HIGH") return "high";
+        if (severity === "MEDIUM") return "medium";
+        if (severity === "LOW") return "low";
 
-        return "secondary";
+        return "info";
     }
 
     function timestampBadge(event) {
         const status = getTimestampStatus(event);
 
         if (status === "assumed") {
-            return '<span class="badge bg-warning text-dark">Timezone assumed</span>';
+            return '<span class="timeline-status timeline-status-warning">Timezone assumed</span>';
         }
 
         if (status === "review") {
-            return '<span class="badge bg-warning text-dark">Timestamp needs review</span>';
+            return '<span class="timeline-status timeline-status-warning">Timestamp needs review</span>';
         }
 
-        return '<span class="badge bg-success">Timezone verified</span>';
+        return '<span class="timeline-status timeline-status-ok">Timezone verified</span>';
+    }
+
+    function keyDetailEntries(event) {
+        const details = getKeyDetails(event);
+        const entries = [];
+
+        const add = (label, value) => {
+            if (value !== undefined && value !== null && value !== "") {
+                entries.push({ label, value: String(value) });
+            }
+        };
+
+        add("User", details.user);
+        add("Process", details.process);
+        if (details.process_id) {
+            const process = entries.find((entry) => entry.label === "Process");
+            if (process) process.value += ` (PID ${details.process_id})`;
+            else add("Process ID", details.process_id);
+        }
+        add("IP address", details.ip_address);
+        add("Hostname", details.hostname);
+        add("Application", details.application);
+        add("Device", details.device);
+        add("Source", details.source || getSource(event));
+
+        return entries;
+    }
+
+    function compareRelatedEvents(event) {
+        const evidence = $("fltEvidence");
+        const provider = $("fltProvider");
+        const eventId = $("fltEventId");
+        const category = $("fltCategory");
+        const relevance = $("fltRelevance");
+
+        if (evidence && event.evidence_id) evidence.value = String(event.evidence_id);
+        if (provider) provider.value = getProvider(event);
+        if (eventId) eventId.value = getEventId(event);
+        if (category) category.value = getCategory(event);
+        if (relevance) relevance.value = getRelevance(event);
+
+        currentPage = 1;
+        loadTimeline();
+        document.getElementById("timelineEventsHeading")?.scrollIntoView({
+            behavior: "smooth",
+            block: "start",
+        });
     }
 
     function renderEvent(event) {
         const id = value(event.id, event.event_uid);
         const anomalies = getAnomalyCount(event);
 
-        return `
-            <article class="card mb-3 shadow-sm timeline-event">
-                <div class="card-body">
-                    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
-                        <div>
-                            <div class="text-muted small mb-1">
-                                ${formatTime(getTime(event))}
-                            </div>
-                            <h6 class="fw-bold mb-2">
-                                ${escapeHTML(getFriendlyTitle(event))}
-                            </h6>
-                        </div>
+        const normalizedTime = value(
+            event.normalized_timestamp,
+            event.normalized_timestamp_iso,
+            "Not available"
+        );
+        const originalTime = value(
+            event.original_timestamp,
+            "Not available"
+        );
+        const rawRecord = value(
+            event.raw_record,
+            event.additional_metadata,
+            event.raw_data,
+            ""
+        );
+        const originalMessage = getOriginalMessage(event);
+        const rawMetadata = value(
+            event.additional_metadata,
+            event.raw_data,
+            ""
+        );
+        const detailEntries = keyDetailEntries(event);
+        const categoryLabel = getCategoryLabel(event);
+        const relevanceLabel = getRelevanceLabel(event);
 
-                        <span class="badge bg-${severityClass(event)}">
+        return `
+            <article class="timeline-entry">
+                <div class="timeline-marker" aria-hidden="true"></div>
+                <div class="timeline-entry-card">
+                    <div class="timeline-entry-heading">
+                        <div>
+                            <div class="timeline-entry-time">${formatTime(getTime(event))}</div>
+                            <h3 class="timeline-entry-title">${escapeHTML(getFriendlyTitle(event))}</h3>
+                        </div>
+                        <span class="severity-pill severity-${severityClass(event)}">
                             ${escapeHTML(getField(event, "severity") || "INFO")}
                         </span>
                     </div>
 
-                    <p class="mb-3">
-                        ${escapeHTML(getFriendlyDescription(event))}
-                    </p>
+                    <div class="timeline-intelligence">
+                        <section class="timeline-intelligence-section">
+                            <h4>What happened?</h4>
+                            <p>${escapeHTML(getFriendlyDescription(event))}</p>
+                        </section>
 
-                    <div class="d-flex flex-wrap gap-2 mb-2">
+                        <section class="timeline-intelligence-section">
+                            <h4>Why does it matter?</h4>
+                            <p>${escapeHTML(getWhyItMatters(event))}</p>
+                        </section>
+
+                        <div class="timeline-intelligence-grid">
+                            <section class="timeline-intelligence-section">
+                                <h4>Event classification</h4>
+                                <span class="timeline-classification">
+                                    ${escapeHTML(categoryLabel)}
+                                </span>
+                            </section>
+
+                            <section class="timeline-intelligence-section">
+                                <h4>Investigation relevance</h4>
+                                <span class="timeline-relevance">
+                                    ${escapeHTML(relevanceLabel)}
+                                </span>
+                            </section>
+                        </div>
+
+                        ${detailEntries.length ? `
+                            <section class="timeline-intelligence-section">
+                                <h4>Key details</h4>
+                                <dl class="timeline-key-details">
+                                    ${detailEntries.map((entry) => `
+                                        <dt>${escapeHTML(entry.label)}</dt>
+                                        <dd>${escapeHTML(entry.value)}</dd>
+                                    `).join("")}
+                                </dl>
+                            </section>` : ""}
+                    </div>
+
+                    <div class="timeline-entry-status">
                         ${timestampBadge(event)}
                         ${anomalies > 0
-                            ? `<span class="badge bg-warning text-dark">${anomalies} timestamp warning(s)</span>`
+                            ? `<span class="timeline-status timeline-status-warning">${anomalies} timestamp warning(s)</span>`
                             : ""}
                     </div>
 
-                    <div class="small text-muted mb-3">
-                        <div><strong>Evidence:</strong> ${escapeHTML(getSource(event))}</div>
-                        <div>
-                            <strong>User:</strong> ${escapeHTML(getUser(event))}
-                            · <strong>IP:</strong> ${escapeHTML(getIP(event))}
-                            · <strong>Device:</strong> ${escapeHTML(getHost(event))}
-                        </div>
-                    </div>
-
                     ${anomalies > 0 ? `
-                        <p class="small text-warning mb-3">
+                        <p class="timeline-review-note">
                             <strong>Why review this time?</strong>
                             ${escapeHTML(getTimestampExplanation(event))}
                         </p>
                     ` : ""}
 
-                    <button class="btn btn-sm btn-outline-primary"
-                        type="button" data-event-id="${escapeHTML(id)}">
-                        View original evidence and details
-                    </button>
+                    <div class="timeline-card-actions">
+                        <button type="button" class="btn btn-sm btn-outline-info"
+                                data-compare-related="${escapeHTML(id)}">
+                            Compare related events from this source
+                        </button>
+                    </div>
+
+                    <details class="timeline-technical">
+                        <summary>View original event details</summary>
+                        <dl class="timeline-technical-grid">
+                            <dt>Original timestamp</dt>
+                            <dd>${escapeHTML(originalTime)}</dd>
+                            <dt>Normalized UTC timestamp</dt>
+                            <dd>${escapeHTML(normalizedTime)}</dd>
+                            <dt>Event ID</dt>
+                            <dd>${escapeHTML(getEventId(event) || id)}</dd>
+                            ${getProvider(event) ? `
+                                <dt>Provider</dt>
+                                <dd>${escapeHTML(getProvider(event))}</dd>` : ""}
+                            ${getChannel(event) ? `
+                                <dt>Channel</dt>
+                                <dd>${escapeHTML(getChannel(event))}</dd>` : ""}
+                            ${originalMessage ? `
+                                <dt>Original message</dt>
+                                <dd><pre>${escapeHTML(originalMessage)}</pre></dd>` : ""}
+                            <dt>Original source filename</dt>
+                            <dd>${escapeHTML(getSource(event))}</dd>
+                            ${rawMetadata ? `
+                                <dt>Available raw metadata</dt>
+                                <dd><pre>${escapeHTML(
+                                    typeof rawMetadata === "object"
+                                        ? JSON.stringify(rawMetadata, null, 2)
+                                        : rawMetadata
+                                )}</pre></dd>` : ""}
+                            <dt>Raw record</dt>
+                            <dd><pre>${escapeHTML(
+                                typeof rawRecord === "object"
+                                    ? JSON.stringify(rawRecord, null, 2)
+                                    : rawRecord
+                            )}</pre></dd>
+                        </dl>
+                        ${event.id ? `
+                            <a class="btn btn-sm btn-outline-info"
+                               href="/events/${encodeURIComponent(event.id)}">
+                                Open full event record
+                            </a>` : ""}
+                    </details>
                 </div>
             </article>
         `;
@@ -379,8 +584,8 @@
 
             if (day !== previousDay) {
                 html += `
-                    <div class="timeline-day-heading my-3">
-                        <strong>${escapeHTML(day)}</strong>
+                    <div class="timeline-day-heading">
+                        <span>${escapeHTML(day)}</span>
                     </div>`;
                 previousDay = day;
             }
@@ -390,16 +595,16 @@
 
         container.innerHTML = html;
 
-        container.querySelectorAll("[data-event-id]").forEach(button => {
+        container.querySelectorAll("[data-compare-related]").forEach((button) => {
             button.addEventListener("click", () => {
-                const event = currentEvents.find(item =>
+                const event = currentEvents.find((item) =>
                     String(value(item.id, item.event_uid)) ===
-                    String(button.dataset.eventId)
+                    String(button.dataset.compareRelated)
                 );
-
-                if (event) openEventDetails(event);
+                if (event) compareRelatedEvents(event);
             });
         });
+
     }
 
     function openEventDetails(event) {
@@ -524,16 +729,20 @@
 
         const fields = {
             search: ["fltSearch", "filterSearch"],
-            start_date: ["fltStart", "filterStartDate"],
-            end_date: ["fltEnd", "filterEndDate"],
+            start_time: ["fltStart", "filterStartDate"],
+            end_time: ["fltEnd", "filterEndDate"],
             source_type: ["fltSource", "filterSource"],
-            os_type: ["fltOs", "filterOS"],
+            operating_system: ["fltOs", "filterOS"],
             severity: ["fltSeverity", "filterSeverity"],
             event_type: ["fltEventType", "filterEventType"],
             username: ["fltUsername", "filterUsername"],
             ip_address: ["fltIp", "filterIP"],
             hostname: ["fltHost", "filterHostname"],
-            evidence_id: ["fltEvidence", "filterEvidence"]
+            evidence_id: ["fltEvidence", "filterEvidence"],
+            event_category: ["fltCategory", "filterCategory"],
+            provider: ["fltProvider", "filterProvider"],
+            event_id: ["fltEventId", "filterEventId"],
+            investigation_relevance: ["fltRelevance", "filterRelevance"]
         };
 
         for (const [parameter, ids] of Object.entries(fields)) {
@@ -544,7 +753,7 @@
         }
 
         const order = getElement("fltOrder", "filterOrder");
-        if (order?.value) params.set("order", order.value);
+        if (order?.value) params.set("sort_order", order.value);
 
         params.set("page", String(currentPage));
         params.set("per_page", String(PER_PAGE));
@@ -653,10 +862,13 @@
             "fltSearch", "fltStart", "fltEnd", "fltSource",
             "fltOs", "fltSeverity", "fltEventType", "fltUsername",
             "fltIp", "fltHost", "fltEvidence",
+            "fltCategory", "fltProvider", "fltEventId", "fltRelevance",
             "filterSearch", "filterStartDate", "filterEndDate",
             "filterSource", "filterOS", "filterSeverity",
             "filterEventType", "filterUsername", "filterIP",
-            "filterHostname", "filterEvidence"
+            "filterHostname", "filterEvidence",
+            "filterCategory", "filterProvider", "filterEventId",
+            "filterRelevance"
         ];
 
         ids.forEach(id => {

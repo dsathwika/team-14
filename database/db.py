@@ -34,12 +34,19 @@ def get_engine(database_uri: str | None = None) -> Engine:
             from config import Config
 
             database_uri = Config.SQLALCHEMY_DATABASE_URI
+        connect_args = (
+            {"check_same_thread": False}
+            if database_uri.startswith("sqlite:")
+            else {}
+        )
         _engine = create_engine(
             database_uri,
-            connect_args={"check_same_thread": False},
+            connect_args=connect_args,
+            pool_pre_ping=True,
             future=True,
         )
-        event.listen(_engine, "connect", _configure_sqlite_pragmas)
+        if _engine.dialect.name == "sqlite":
+            event.listen(_engine, "connect", _configure_sqlite_pragmas)
         SessionLocal.configure(bind=_engine)
     return _engine
 

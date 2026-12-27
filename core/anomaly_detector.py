@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -226,69 +227,159 @@ def run_anomaly_detection(
             return "EXEC"
         return "GENERAL"
 
-    for i in range(len(timed_events)):
-        ev_a = timed_events[i]
-        bucket_a = _activity_bucket(ev_a)
-        for j in range(i + 1, len(timed_events)):
-            ev_b = timed_events[j]
-            if ev_a.evidence_id == ev_b.evidence_id:
+    activity_by_event_id = {
+        ev.id: _activity_bucket(ev)
+        for ev in timed_events
+    }
+
+    candidate_pairs: set[tuple[int, int]] = set()
+
+    def _add_bucket_pairs(bucket: list[Event]) -> None:
+        """Add cross-evidence event pairs whose timestamps are in the rule's range."""
+        by_evidence: dict[int, list[Event]] = defaultdict(list)
+        for ev in bucket:
+            by_evidence[ev.evidence_id].append(ev)
+
+        evidence_groups = list(by_evidence.values())
+        for left_index, left_group in enumerate(evidence_groups):
+            left_group.sort(key=lambda ev: ev.normalized_timestamp)
+            left_times = [ev.normalized_timestamp for ev in left_group]
+
+            for right_group in evidence_groups[left_index + 1:]:
+                right_group.sort(key=lambda ev: ev.normalized_timestamp)
+                right_times = [ev.normalized_timestamp for ev in right_group]
+
+                if len(left_group) > len(right_group):
+                    compare_group, indexed_group = right_group, left_group
+                    compare_times, indexed_times = right_times, left_times
+                else:
+                    compare_group, indexed_group = left_group, right_group
+                    compare_times, indexed_times = left_times, right_times
+
+                for compare_ev in compare_group:
+                    compare_ts = compare_ev.normalized_timestamp
+                    earlier_start = bisect_left(
+                        indexed_times,
+                        compare_ts - timedelta(seconds=43200),
+                    )
+                    earlier_end = bisect_right(
+                        indexed_times,
+                        compare_ts - timedelta(seconds=clock_discrepancy_threshold_seconds),
+                    )
+                    later_start = bisect_left(
+                        indexed_times,
+                        compare_ts + timedelta(seconds=clock_discrepancy_threshold_seconds),
+                    )
+                    later_end = bisect_right(
+                        indexed_times,
+                        compare_ts + timedelta(seconds=43200),
+                    )
+
+                    for index in range(earlier_start, earlier_end):
+                        indexed_ev = indexed_group[index]
+                        candidate_pairs.add(
+                            tuple(sorted((compare_ev.id, indexed_ev.id)))
+                        )
+                    for index in range(later_start, later_end):
+                        indexed_ev = indexed_group[index]
+                        candidate_pairs.add(
+                            tuple(sorted((compare_ev.id, indexed_ev.id)))
+                        )
+
+    composite_buckets: dict[tuple[str, str, str], list[Event]] = defaultdict(list)
+    activity_buckets: dict[tuple[str, str, str], list[Event]] = defaultdict(list)
+
+    for ev in timed_events:
+        username = (ev.username or "").strip().lower()
+        ip_address = (ev.ip_address or "").strip().lower()
+        hostname = (ev.hostname or "").strip().lower()
+        activity = activity_by_event_id[ev.id]
+
+        if username:
+            if activity != "GENERAL":
+                activity_buckets[("username", username, activity)].append(ev)
+        if ip_address:
+            if activity != "GENERAL":
+                activity_buckets[("ip_address", ip_address, activity)].append(ev)
+        if hostname:
+            if activity != "GENERAL":
+                activity_buckets[("hostname", hostname, activity)].append(ev)
+
+        if username and ip_address:
+            composite_buckets[("username+ip_address", username, ip_address)].append(ev)
+        if username and hostname:
+            composite_buckets[("username+hostname", username, hostname)].append(ev)
+        if ip_address and hostname:
+            composite_buckets[("ip_address+hostname", ip_address, hostname)].append(ev)
+
+    for bucket in composite_buckets.values():
+        _add_bucket_pairs(bucket)
+    for bucket in activity_buckets.values():
+        _add_bucket_pairs(bucket)
+
+    event_by_id = {ev.id: ev for ev in timed_events}
+    for event_id_a, event_id_b in candidate_pairs:
+        ev_a = event_by_id[event_id_a]
+        ev_b = event_by_id[event_id_b]
+        if ev_a.evidence_id == ev_b.evidence_id:
+            continue
+
+        # Must share strong contextual link (not merely timestamp!)
+        shared_reasons: list[str] = []
+        if ev_a.username and ev_b.username and ev_a.username.lower() == ev_b.username.lower():
+            if ev_a.username.lower() not in {"system", "root", "unknown"} or (
+                ev_a.ip_address and ev_b.ip_address and ev_a.ip_address == ev_b.ip_address
+            ):
+                shared_reasons.append(f"username='{ev_a.username}'")
+        if ev_a.ip_address and ev_b.ip_address and ev_a.ip_address == ev_b.ip_address:
+            if ev_a.ip_address not in {"127.0.0.1", "::1"}:
+                shared_reasons.append(f"ip_address='{ev_a.ip_address}'")
+        if ev_a.hostname and ev_b.hostname and ev_a.hostname.lower() == ev_b.hostname.lower():
+            shared_reasons.append(f"hostname='{ev_a.hostname}'")
+
+        # Require either >=2 shared identifiers or same hostname+activity_bucket, or same user+activity_bucket
+        bucket_a = activity_by_event_id[ev_a.id]
+        bucket_b = activity_by_event_id[ev_b.id]
+        strong_link = (
+            len(shared_reasons) >= 2
+            or (len(shared_reasons) == 1 and bucket_a == bucket_b and bucket_a != "GENERAL")
+        )
+        if not strong_link:
+            continue
+
+        diff_sec = abs((ev_a.normalized_timestamp - ev_b.normalized_timestamp).total_seconds())
+        # Flag discrepancies between threshold (e.g. 120s) and 12 hours (43200s) that may indicate clock skew or TZ offset mismatch
+        if clock_discrepancy_threshold_seconds <= diff_sec <= 43200:
+            pair_key = (min(ev_a.id, ev_b.id), max(ev_a.id, ev_b.id))
+            if pair_key in seen_discrepancy_pairs:
                 continue
+            seen_discrepancy_pairs.add(pair_key)
 
-            # Must share strong contextual link (not merely timestamp!)
-            shared_reasons: list[str] = []
-            if ev_a.username and ev_b.username and ev_a.username.lower() == ev_b.username.lower():
-                if ev_a.username.lower() not in {"system", "root", "unknown"} or (
-                    ev_a.ip_address and ev_b.ip_address and ev_a.ip_address == ev_b.ip_address
-                ):
-                    shared_reasons.append(f"username='{ev_a.username}'")
-            if ev_a.ip_address and ev_b.ip_address and ev_a.ip_address == ev_b.ip_address:
-                if ev_a.ip_address not in {"127.0.0.1", "::1"}:
-                    shared_reasons.append(f"ip_address='{ev_a.ip_address}'")
-            if ev_a.hostname and ev_b.hostname and ev_a.hostname.lower() == ev_b.hostname.lower():
-                shared_reasons.append(f"hostname='{ev_a.hostname}'")
+            tz_hint = ""
+            if not ev_a.timezone_known or not ev_b.timezone_known:
+                tz_hint = " Note: At least one record lacks an explicit timezone, so a timezone offset difference could explain this gap."
 
-            # Require either >=2 shared identifiers or same hostname+activity_bucket, or same user+activity_bucket
-            bucket_b = _activity_bucket(ev_b)
-            strong_link = (
-                len(shared_reasons) >= 2
-                or (len(shared_reasons) == 1 and bucket_a == bucket_b and bucket_a != "GENERAL")
+            sev = "HIGH" if diff_sec >= 1800 else "MEDIUM"
+            _add_finding(
+                event=ev_a,
+                category="POTENTIAL_CLOCK_DISCREPANCY",
+                observed_ts=f"{ev_a.source_filename}: {ev_a.normalized_timestamp_iso}",
+                comparison_ts=f"{ev_b.source_filename}: {ev_b.normalized_timestamp_iso}",
+                diff_sec=round(diff_sec, 2),
+                severity=sev,
+                explanation=(
+                    f"Related {bucket_a} events sharing {', '.join(shared_reasons)} across '{ev_a.source_filename}' "
+                    f"and '{ev_b.source_filename}' differ by {round(diff_sec, 1)}s ({round(diff_sec / 60.0, 2)} min). "
+                    "This is a potential clock discrepancy indicator, NOT proof of clock tampering; "
+                    "possible explanations include host clock skew, timezone misconfiguration, logging latency, or separate sessions."
+                    + tz_hint
+                ),
+                rule="RULE_D_CROSS_SOURCE_CLOCK_OR_TZ_DISCREPANCY",
+                verification=(
+                    "Check NTP offset records, compare timezone settings on both hosts, and verify whether both records "
+                    "correspond to the same underlying event or distinct user actions."
+                ),
             )
-            if not strong_link:
-                continue
-
-            diff_sec = abs((ev_a.normalized_timestamp - ev_b.normalized_timestamp).total_seconds())
-            # Flag discrepancies between threshold (e.g. 120s) and 12 hours (43200s) that may indicate clock skew or TZ offset mismatch
-            if clock_discrepancy_threshold_seconds <= diff_sec <= 43200:
-                pair_key = (min(ev_a.id, ev_b.id), max(ev_a.id, ev_b.id))
-                if pair_key in seen_discrepancy_pairs:
-                    continue
-                seen_discrepancy_pairs.add(pair_key)
-
-                tz_hint = ""
-                if not ev_a.timezone_known or not ev_b.timezone_known:
-                    tz_hint = " Note: At least one record lacks an explicit timezone, so a timezone offset difference could explain this gap."
-
-                sev = "HIGH" if diff_sec >= 1800 else "MEDIUM"
-                _add_finding(
-                    event=ev_a,
-                    category="POTENTIAL_CLOCK_DISCREPANCY",
-                    observed_ts=f"{ev_a.source_filename}: {ev_a.normalized_timestamp_iso}",
-                    comparison_ts=f"{ev_b.source_filename}: {ev_b.normalized_timestamp_iso}",
-                    diff_sec=round(diff_sec, 2),
-                    severity=sev,
-                    explanation=(
-                        f"Related {bucket_a} events sharing {', '.join(shared_reasons)} across '{ev_a.source_filename}' "
-                        f"and '{ev_b.source_filename}' differ by {round(diff_sec, 1)}s ({round(diff_sec / 60.0, 2)} min). "
-                        "This is a potential clock discrepancy indicator, NOT proof of clock tampering; "
-                        "possible explanations include host clock skew, timezone misconfiguration, logging latency, or separate sessions."
-                        + tz_hint
-                    ),
-                    rule="RULE_D_CROSS_SOURCE_CLOCK_OR_TZ_DISCREPANCY",
-                    verification=(
-                        "Check NTP offset records, compare timezone settings on both hosts, and verify whether both records "
-                        "correspond to the same underlying event or distinct user actions."
-                    ),
-                )
 
     session.add_all(findings)
     session.flush()

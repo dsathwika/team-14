@@ -8,21 +8,27 @@ from pathlib import Path
 from typing import Any
 
 from parsers.csv_parser import parse_csv_evidence
-from parsers.evtx_parser import parse_evtx_evidence
+from parsers.evtx_parser import iter_evtx_evidence, parse_evtx_evidence
 from parsers.linux_log_parser import parse_linux_log_evidence
 
 
 ParserFunction = Callable[[str | Path], tuple[list[Any], list[Any]]]
+StreamParserFunction = Callable[
+    [str | Path],
+    Any,
+]
 
 
 # Central registry of available content parsers.
 PARSER_REGISTRY: dict[str, ParserFunction] = {}
+PARSER_STREAM_REGISTRY: dict[str, StreamParserFunction] = {}
 
 
 def register_parser(
     detected_format: str,
     parser: ParserFunction,
     *,
+    stream_parser: StreamParserFunction | None = None,
     replace: bool = False,
 ) -> None:
     """Register a parser for an identified evidence format."""
@@ -41,6 +47,8 @@ def register_parser(
         )
 
     PARSER_REGISTRY[format_name] = parser
+    if stream_parser is not None:
+        PARSER_STREAM_REGISTRY[format_name] = stream_parser
 
 
 def get_parser(detected_format: str | None):
@@ -88,8 +96,33 @@ def parse_evidence_file(file_path, detected_format):
     return parser(file_path)
 
 
+def iter_evidence_file(file_path, detected_format):
+    """Yield parsed events/rejections incrementally when a stream parser exists."""
+    stream_parser = None
+    if detected_format:
+        format_name = detected_format.strip().casefold()
+        for registered_format, parser in PARSER_STREAM_REGISTRY.items():
+            if registered_format.casefold() == format_name:
+                stream_parser = parser
+                break
+
+    if stream_parser is not None:
+        yield from stream_parser(file_path)
+        return
+
+    parsed, rejected = parse_evidence_file(file_path, detected_format)
+    for event in parsed:
+        yield event, None
+    for rejection in rejected:
+        yield None, rejection
+
+
 # Register the existing parsers.
-register_parser("Windows Event Log", parse_evtx_evidence)
+register_parser(
+    "Windows Event Log",
+    parse_evtx_evidence,
+    stream_parser=iter_evtx_evidence,
+)
 register_parser("CSV file", parse_csv_evidence)
 register_parser("Log file", parse_linux_log_evidence)
 register_parser("Text file", parse_linux_log_evidence)

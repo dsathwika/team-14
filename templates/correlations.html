@@ -3,98 +3,79 @@
 {% block page_heading %}Cross-Source Event Correlation{% endblock %}
 
 {% block content %}
-<div class="forensic-notice mb-4">
-  <strong>Correlation Methodology:</strong> Events are grouped across <strong>different</strong> evidence sources only when they share
-  extracted identifiers (username, IP address, hostname, process ID) within the configured time window.
-  Correlation highlights potentially related activity for investigator review &mdash; it does <strong>not</strong> establish causation.
-</div>
+<section class="page-introduction mb-4">
+  <p class="mb-0">Correlation highlights possible links across different evidence files. It requires a meaningful shared identifier and a valid normalized timestamp; it does not prove causation.</p>
+</section>
 
-<!-- Controls -->
-<div class="forensic-card mb-3">
-  <div class="row g-2 align-items-end">
-    <div class="col-md-3">
-      <label for="corrFilterId" class="form-label">Filter by Identifier</label>
-      <input type="text" id="corrFilterId" class="form-control form-control-sm" placeholder="e.g. j.carter, 198.51.100.44">
-    </div>
-    <div class="col-md-3">
-      <label for="corrFilterRule" class="form-label">Correlation Rule</label>
-      <select id="corrFilterRule" class="form-select form-select-sm">
-        <option value="">All Rules</option>
-        <option value="CORR_MULTI_ID_USER_AND_IP_SEQUENCE">Multi-Identifier (User + IP)</option>
-        <option value="CORR_SHARED_USERNAME">Shared Username</option>
-        <option value="CORR_SHARED_IP_ADDRESS">Shared IP Address</option>
-        <option value="CORR_SHARED_HOSTNAME">Shared Hostname</option>
-        <option value="CORR_SHARED_HOST_PROCESS_ID">Shared Host + Process ID</option>
-        <option value="CORR_IDENTIFIER_UNRELIABLE_TIMESTAMP">Identifier Match (Unreliable TS)</option>
-      </select>
-    </div>
-    <div class="col-md-2">
-      <label for="corrFilterReliability" class="form-label">Timestamp Reliability</label>
-      <select id="corrFilterReliability" class="form-select form-select-sm">
-        <option value="">All</option>
-        <option value="RELIABLE">RELIABLE</option>
-        <option value="PARTIAL_ASSUMPTION">PARTIAL_ASSUMPTION</option>
-        <option value="UNRELIABLE">UNRELIABLE</option>
-      </select>
-    </div>
-    <div class="col-md-2">
-      <label for="corrWindowMinutes" class="form-label">Time Window (min)</label>
-      <input type="number" id="corrWindowMinutes" class="form-control form-control-sm" value="{{ default_window_minutes }}" min="1" max="1440">
-    </div>
-    <div class="col-md-2 d-flex gap-1">
-      <button type="button" id="btnFilterCorrelations" class="btn btn-sm btn-outline-primary flex-fill">Filter</button>
-      <button type="button" id="btnRunCorrelation" class="btn btn-sm btn-primary flex-fill">Re-Run</button>
-    </div>
-  </div>
-</div>
-
-<div class="row g-3 mb-4">
-  <div class="col-lg-6">
-    <div class="forensic-card h-100">
-      <div class="forensic-card-header">
-        <h2 class="forensic-card-title">Cross-Source Relationship Graph</h2>
-        <span class="small text-muted">Click any node or group to inspect supporting records</span>
-      </div>
-      <div id="correlationGraphContainer" style="min-height: 320px; border: 1px solid var(--border-subtle); border-radius: 8px; background: #080d18; overflow: auto;"></div>
-    </div>
-  </div>
-
-  <div class="col-lg-6">
-    <div class="forensic-card h-100">
-      <div class="forensic-card-header">
-        <h2 class="forensic-card-title">Selected Group Supporting Evidence</h2>
-        <span id="selectedCorrLabel" class="small text-info">Select a correlation group</span>
-      </div>
-      <div id="selectedCorrelationDetails" class="small text-muted">
-        Choose a correlation group from the list below or click an identifier node in the graph to inspect linked events across sources.
-      </div>
-    </div>
-  </div>
-</div>
-
-<div class="forensic-card">
+<section class="forensic-card mb-4" aria-labelledby="correlationFindHeading">
   <div class="forensic-card-header">
-    <h2 class="forensic-card-title">Detected Correlation Groups (<span id="corrTotalCount">0</span>)</h2>
+    <div>
+      <h2 id="correlationFindHeading" class="forensic-card-title">Find related activity</h2>
+      <p class="small text-muted mb-0">Filter existing results or rebuild them with a selected time window.</p>
+    </div>
   </div>
-  <div tabindex="0" role="region" aria-label="Correlation groups table" class="table-wrapper">
-    <table class="forensic-table">
-      <thead>
-        <tr>
-          <th>Correlation ID</th>
-          <th>Applied Rule</th>
-          <th>Shared Identifier(s)</th>
-          <th>Evidence Sources</th>
-          <th>Events / Span</th>
-          <th>TS Reliability</th>
-          <th>Explanation</th>
-          <th>Action</th>
-        </tr>
-      </thead>
-      <tbody id="correlationsTableBody">
-        <tr><td colspan="8" class="text-center text-muted py-4">Loading correlation groups...</td></tr>
-      </tbody>
-    </table>
+  <div class="correlation-controls">
+    <div>
+      <label for="corrFilterId" class="form-label">Shared identifier</label>
+      <input type="text" id="corrFilterId" class="form-control" placeholder="Username, IP address or hostname">
+    </div>
+    <div>
+      <label for="corrFilterReliability" class="form-label">Timestamp confidence</label>
+      <select id="corrFilterReliability" class="form-select">
+        <option value="">All confidence levels</option>
+        <option value="RELIABLE">Verified UTC time</option>
+        <option value="PARTIAL_ASSUMPTION">Timezone assumed</option>
+        <option value="UNRELIABLE">Unreliable time</option>
+      </select>
+    </div>
+    <div>
+      <label for="corrWindowMinutes" class="form-label">Time window (minutes)</label>
+      <input type="number" id="corrWindowMinutes" class="form-control" value="{{ default_window_minutes }}" min="1" max="1440">
+    </div>
+    <div class="correlation-controls-actions">
+      <button type="button" id="btnFilterCorrelations" class="btn btn-outline-primary">Apply filter</button>
+      <button type="button" id="btnRunCorrelation" class="btn btn-primary">Rebuild results</button>
+    </div>
   </div>
+  <details class="timeline-more-filters mt-3">
+    <summary>More filters</summary>
+    <div class="correlation-rule-filter mt-2">
+      <label for="corrFilterRule" class="form-label">Match type</label>
+      <select id="corrFilterRule" class="form-select">
+        <option value="">All match types</option>
+        <option value="CORR_MULTI_ID_USER_AND_IP_SEQUENCE">Username and IP address</option>
+        <option value="CORR_SHARED_USERNAME">Shared username</option>
+        <option value="CORR_SHARED_IP_ADDRESS">Shared IP address</option>
+        <option value="CORR_SHARED_HOSTNAME">Shared hostname</option>
+        <option value="CORR_SHARED_HOST_PROCESS_ID">Hostname and process ID</option>
+      </select>
+    </div>
+  </details>
+</section>
+
+<div class="correlation-layout">
+  <section class="forensic-card" aria-labelledby="correlationGraphHeading">
+    <div class="forensic-card-header">
+      <div>
+        <h2 id="correlationGraphHeading" class="forensic-card-title">Related evidence map</h2>
+        <p class="small text-muted mb-0">Select an identifier to inspect its supporting events.</p>
+      </div>
+    </div>
+    <div id="correlationGraphContainer" class="correlation-graph" aria-live="polite"></div>
+  </section>
+
+  <section class="forensic-card" aria-labelledby="correlationResultsHeading">
+    <div class="forensic-card-header">
+      <div>
+        <h2 id="correlationResultsHeading" class="forensic-card-title">Possible relationships</h2>
+        <p class="small text-muted mb-0">Each result explains the evidence, identifier, timestamps and reason for the match.</p>
+      </div>
+      <span id="corrTotalCount" class="badge-pill badge-info">0 results</span>
+    </div>
+    <div id="correlationsList" class="correlation-list" aria-live="polite">
+      <div class="timeline-loading">Loading correlation results...</div>
+    </div>
+  </section>
 </div>
 {% endblock %}
 

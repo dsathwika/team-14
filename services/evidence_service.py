@@ -8,6 +8,7 @@ import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -30,7 +31,24 @@ from parsers import (
     extract_file_metadata,
 )
 from parsers.file_identifier import identify_file
-from parsers.parser_registry import get_parser, parse_evidence_file
+from parsers.parser_registry import get_parser, iter_evidence_file
+
+
+class DuplicateEvidenceError(ValueError):
+    """Raised when the same SHA-256 evidence already exists."""
+
+    def __init__(
+        self,
+        *,
+        evidence_uid: str,
+        original_filename: str,
+    ) -> None:
+        super().__init__(
+            f"Duplicate evidence detected: '{original_filename}' "
+            f"already exists as {evidence_uid}."
+        )
+        self.evidence_uid = evidence_uid
+        self.original_filename = original_filename
 
 
 def log_audit(
@@ -54,6 +72,24 @@ def log_audit(
             details=details,
             status=status,
         )
+    )
+
+
+def _event_insert_mapping(event: Event) -> dict[str, Any]:
+    """Convert a normalized ORM event to a bulk-insert mapping."""
+    return {
+        column.name: getattr(event, column.name)
+        for column in Event.__table__.columns
+        if column.name not in {"id", "created_at", "updated_at"}
+    }
+
+
+def _insert_event_batch(session: Session, events: list[Event]) -> None:
+    if not events:
+        return
+    session.execute(
+        Event.__table__.insert(),
+        [_event_insert_mapping(event) for event in events],
     )
 
 
@@ -90,10 +126,9 @@ def _infer_source_and_os(
 def validate_upload_file(
     file_storage: FileStorage,
     *,
-    allowed_extensions: set[str],
     max_bytes: int,
 ) -> tuple[str, str, int]:
-    """Validate filename and size, with optional extension restrictions."""
+    """Validate filename and size; format is determined from file content."""
 
     if not file_storage or not file_storage.filename:
         raise ValueError("No file provided.")
@@ -104,12 +139,6 @@ def validate_upload_file(
         raise ValueError("Invalid filename.")
 
     ext = Path(safe_name).suffix.lower().lstrip(".")
-
-    if allowed_extensions and ext not in allowed_extensions:
-        raise ValueError(
-            f"File extension '.{ext}' is not allowed. "
-            f"Allowed extensions: {', '.join(sorted(allowed_extensions))}."
-        )
 
     stream = file_storage.stream
     stream.seek(0, os.SEEK_END)
@@ -142,7 +171,6 @@ def ingest_evidence_file(
     auto_analyze: bool = True,
     upload_folder: Path | None = None,
     processed_folder: Path | None = None,
-    allowed_extensions: set[str] | None = None,
     max_bytes: int | None = None,
 ) -> Evidence:
     """
@@ -152,17 +180,12 @@ def ingest_evidence_file(
     on the isolated working copy.
     """
 
+    ingestion_started = perf_counter()
     up_dir = (upload_folder or Config.UPLOAD_FOLDER).resolve()
     proc_dir = (processed_folder or Config.PROCESSED_FOLDER).resolve()
 
     up_dir.mkdir(parents=True, exist_ok=True)
     proc_dir.mkdir(parents=True, exist_ok=True)
-
-    exts = (
-        allowed_extensions
-        if allowed_extensions is not None
-        else Config.ALLOWED_EXTENSIONS
-    )
 
     max_size = (
         max_bytes
@@ -176,7 +199,6 @@ def ingest_evidence_file(
 
         safe_name, ext, file_size = validate_upload_file(
             file_storage,
-            allowed_extensions=exts,
             max_bytes=max_size,
         )
 
@@ -197,11 +219,6 @@ def ingest_evidence_file(
             )
 
         ext = Path(safe_name).suffix.lower().lstrip(".")
-
-        if exts and ext not in exts:
-            raise ValueError(
-                f"File extension '.{ext}' is not allowed."
-            )
 
         file_size = source_path.stat().st_size
 
@@ -245,6 +262,18 @@ def ingest_evidence_file(
 
     sha256_digest = calculate_sha256(original_dest)
 
+    duplicate = (
+        session.query(Evidence)
+        .filter(Evidence.sha256_hash == sha256_digest)
+        .first()
+    )
+    if duplicate is not None:
+        original_dest.unlink(missing_ok=True)
+        raise DuplicateEvidenceError(
+            evidence_uid=duplicate.evidence_uid,
+            original_filename=duplicate.original_filename,
+        )
+
     create_working_copy(original_dest, working_dest)
 
     # 4. Identify and validate the actual file format.
@@ -253,26 +282,7 @@ def ingest_evidence_file(
 
     detected_format = identification["detected_format"]
 
-    supported_evidence_formats = {
-        "Windows Event Log",
-        "CSV file",
-        "Log file",
-        "JSON file",
-        "XML file",
-        "PDF document",
-        "SQLite database",
-        "PCAP network capture",
-        "PCAPNG network capture",
-        "ZIP archive",
-        "PNG image",
-        "JPEG image",
-        "GIF image",
-    }
-
-    if (
-        not identification["identified"]
-        or detected_format not in supported_evidence_formats
-    ):
+    if not identification["identified"]:
         original_dest.unlink(missing_ok=True)
         working_dest.unlink(missing_ok=True)
 
@@ -282,14 +292,24 @@ def ingest_evidence_file(
             "Upload a supported forensic log or file format."
         )
 
+    # The registry is the single source of truth for parser availability.
+    selected_parser = get_parser(detected_format)
+    parser_available = selected_parser is not None
+
+    if not parser_available:
+        original_dest.unlink(missing_ok=True)
+        working_dest.unlink(missing_ok=True)
+
+        raise ValueError(
+            f"Unsupported evidence file: '{safe_name}'. "
+            f"Detected format: {detected_format}. "
+            "Upload a supported forensic log or CSV event export."
+        )
+
     source_type, operating_system = _infer_source_and_os(
         detected_format,
         safe_name,
     )
-
-    # The registry is the single source of truth for parser availability.
-    selected_parser = get_parser(detected_format)
-    parser_available = selected_parser is not None
 
     identification["parser_available"] = parser_available
     identification["is_supported"] = (
@@ -375,23 +395,106 @@ def ingest_evidence_file(
 
     # 8. Extract content records and filesystem metadata events separately.
 
-    content_raw_events: list[dict[str, Any]] = []
     metadata_raw_events: list[dict[str, Any]] = []
     rejected_records: list[dict[str, str]] = []
     parse_error: str | None = None
+    content_records_extracted = 0
+    metadata_events_extracted = 0
+    total_events_stored = 0
+    batch_size = Config.INGESTION_BATCH_SIZE
+    event_batch: list[Event] = []
+    default_year = datetime.now(timezone.utc).year
+
+    def _flush_event_batch() -> None:
+        nonlocal total_events_stored
+        if not event_batch:
+            return
+        try:
+            _insert_event_batch(session, event_batch)
+        except Exception:
+            original_dest.unlink(missing_ok=True)
+            working_dest.unlink(missing_ok=True)
+            raise
+        total_events_stored += len(event_batch)
+        event_batch.clear()
+
+    def _normalize_and_queue(raw_ev: dict[str, Any], category: str) -> None:
+        nonlocal content_records_extracted, metadata_events_extracted
+        try:
+            unified = build_unified_event(
+                evidence_id=evidence.id,
+                source_filename=safe_name,
+                raw_event=raw_ev,
+                is_demo=is_demo,
+                default_year=default_year,
+            )
+            event_batch.append(unified)
+
+            if category == "CONTENT":
+                content_records_extracted += 1
+            else:
+                metadata_events_extracted += 1
+
+            if unified.timestamp_status == "INVALID":
+                session.add(
+                    ProcessingLog(
+                        evidence_id=evidence.id,
+                        stage="NORMALIZATION",
+                        status="WARNING",
+                        record_reference=(
+                            f"Record #{unified.record_number}"
+                            if unified.record_number
+                            else unified.event_uid
+                        ),
+                        message=(
+                            "Stored with INVALID timestamp status: "
+                            f"{unified.timestamp_error}"
+                        ),
+                        raw_snippet=unified.original_timestamp,
+                    )
+                )
+
+            if len(event_batch) >= batch_size:
+                _flush_event_batch()
+
+        except Exception as norm_exc:
+            rejected_records.append(
+                {
+                    "record_reference": str(
+                        raw_ev.get("record_number", "unknown")
+                    ),
+                    "message": f"Event normalization error: {norm_exc}",
+                    "raw_snippet": str(raw_ev)[:250],
+                }
+            )
+            session.add(
+                ProcessingLog(
+                    evidence_id=evidence.id,
+                    stage="NORMALIZATION",
+                    status="REJECTED_RECORD",
+                    record_reference=str(
+                        raw_ev.get("record_number", "unknown")
+                    ),
+                    message=f"Normalization rejected record: {norm_exc}",
+                    raw_snippet=str(raw_ev)[:250],
+                )
+            )
 
     if parser_available:
         try:
-            parsed, rejected = parse_evidence_file(
+            for raw_ev, rejected in iter_evidence_file(
                 working_dest,
                 detected_format,
-            )
-
-            content_raw_events.extend(parsed)
-            rejected_records.extend(rejected)
+            ):
+                if raw_ev is not None:
+                    _normalize_and_queue(raw_ev, "CONTENT")
+                if rejected is not None:
+                    rejected_records.append(rejected)
 
         except Exception as exc:
             parse_error = str(exc)
+            original_dest.unlink(missing_ok=True)
+            working_dest.unlink(missing_ok=True)
 
             session.add(
                 ProcessingLog(
@@ -431,6 +534,10 @@ def ingest_evidence_file(
                 )
             )
 
+    if working_dest.exists():
+        working_dest.unlink(missing_ok=True)
+    evidence.working_path = None
+
     # 9. Record parser-rejected records.
 
     for rej in rejected_records:
@@ -449,96 +556,14 @@ def ingest_evidence_file(
             )
         )
 
-    # 10. Normalize content and metadata events separately.
+    # 10. Normalize metadata events and flush the final batch.
 
-    default_year = datetime.now(timezone.utc).year
+    for raw_ev in metadata_raw_events:
+        _normalize_and_queue(raw_ev, "METADATA")
 
-    created_events: list[Event] = []
-
-    content_records_extracted = 0
-    metadata_events_extracted = 0
-
-    event_groups = (
-        ("CONTENT", content_raw_events),
-        ("METADATA", metadata_raw_events),
-    )
-
-    for event_category, raw_group in event_groups:
-
-        for raw_ev in raw_group:
-
-            try:
-
-                unified = build_unified_event(
-                    evidence_id=evidence.id,
-                    source_filename=safe_name,
-                    raw_event=raw_ev,
-                    is_demo=is_demo,
-                    default_year=default_year,
-                )
-
-                created_events.append(unified)
-
-                if event_category == "CONTENT":
-                    content_records_extracted += 1
-                else:
-                    metadata_events_extracted += 1
-
-                if unified.timestamp_status == "INVALID":
-
-                    session.add(
-                        ProcessingLog(
-                            evidence_id=evidence.id,
-                            stage="NORMALIZATION",
-                            status="WARNING",
-                            record_reference=(
-                                f"Record #{unified.record_number}"
-                                if unified.record_number
-                                else unified.event_uid
-                            ),
-                            message=(
-                                "Stored with INVALID timestamp status: "
-                                f"{unified.timestamp_error}"
-                            ),
-                            raw_snippet=unified.original_timestamp,
-                        )
-                    )
-
-            except Exception as norm_exc:
-
-                rejected_records.append(
-                    {
-                        "record_reference": str(
-                            raw_ev.get("record_number", "unknown")
-                        ),
-                        "message": (
-                            f"Event normalization error: {norm_exc}"
-                        ),
-                        "raw_snippet": str(raw_ev)[:250],
-                    }
-                )
-
-                session.add(
-                    ProcessingLog(
-                        evidence_id=evidence.id,
-                        stage="NORMALIZATION",
-                        status="REJECTED_RECORD",
-                        record_reference=str(
-                            raw_ev.get("record_number", "unknown")
-                        ),
-                        message=(
-                            f"Normalization rejected record: {norm_exc}"
-                        ),
-                        raw_snippet=str(raw_ev)[:250],
-                    )
-                )
-
-    if created_events:
-        session.add_all(created_events)
+    _flush_event_batch()
 
     # 11. Update processing statistics and status.
-
-    total_events_stored = len(created_events)
 
     evidence.processed_records = total_events_stored
     evidence.rejected_records = len(rejected_records)
@@ -550,8 +575,8 @@ def ingest_evidence_file(
 
         evidence.processing_status = (
             "FAILED"
-            if not created_events
-            else "COMPLETED_WITH_ERRORS"
+            if total_events_stored == 0
+            else "COMPLETED_WITH_WARNINGS"
         )
 
         evidence.error_summary = parse_error
@@ -568,7 +593,7 @@ def ingest_evidence_file(
 
     elif rejected_records:
 
-        evidence.processing_status = "COMPLETED_WITH_ERRORS"
+        evidence.processing_status = "COMPLETED_WITH_WARNINGS"
 
         evidence.error_summary = (
             f"{len(rejected_records)} record(s) rejected during "
@@ -593,6 +618,18 @@ def ingest_evidence_file(
             if parse_error
             else "COMPLETED"
         ),
+        "records_discovered": (
+            content_records_extracted + len(rejected_records)
+        ),
+        "records_processed": content_records_extracted,
+        "records_stored": total_events_stored,
+        "records_failed": len(rejected_records),
+        "duration_seconds": round(
+            perf_counter() - ingestion_started,
+            3,
+        ),
+        "batch_size": batch_size,
+        "status": evidence.processing_status,
     }
 
     stored_metadata["processing_counts"] = processing_counts
@@ -653,7 +690,7 @@ def ingest_evidence_file(
 
     # 14. Run anomaly detection and correlation.
 
-    if auto_analyze and created_events:
+    if auto_analyze and total_events_stored:
 
         run_anomaly_detection(
             session,

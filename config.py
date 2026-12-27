@@ -53,7 +53,10 @@ class Config:
     if not DATABASE_PATH.is_absolute():
         DATABASE_PATH = BASE_DIR / DATABASE_PATH
 
-    SQLALCHEMY_DATABASE_URI: str = f"sqlite:///{DATABASE_PATH.as_posix()}"
+    SQLALCHEMY_DATABASE_URI: str = (
+        os.getenv("DATABASE_URL", "").strip()
+        or f"sqlite:///{DATABASE_PATH.as_posix()}"
+    )
 
     UPLOAD_FOLDER: Path = BASE_DIR / "uploads"
     PROCESSED_FOLDER: Path = BASE_DIR / "processed"
@@ -62,6 +65,10 @@ class Config:
 
     MAX_UPLOAD_SIZE_MB: int = _parse_int(os.getenv("MAX_UPLOAD_SIZE_MB"), 50)
     MAX_CONTENT_LENGTH: int = MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    INGESTION_BATCH_SIZE: int = max(
+        100,
+        _parse_int(os.getenv("INGESTION_BATCH_SIZE"), 500),
+    )
     ALLOWED_EXTENSIONS: set[str] = _parse_extensions(
         os.getenv("ALLOWED_EXTENSIONS")
     )

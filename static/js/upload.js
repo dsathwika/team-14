@@ -78,6 +78,9 @@
               &mdash; ${window.ForensicUI.escapeHtml(item.original_filename)}
               (<span class="text-success">${item.processed_records} OK</span>, <span class="text-warning">${item.rejected_records} rejected</span>)
               <div class="mono text-muted" style="font-size:0.75rem;">SHA-256: ${window.ForensicUI.escapeHtml(item.sha256_hash)}</div>
+              ${item.metadata?.processing_counts?.duration_seconds !== undefined
+                ? `<div class="text-muted" style="font-size:0.75rem;">Processing: ${item.metadata.processing_counts.duration_seconds}s; ${item.metadata.processing_counts.records_discovered || 0} discovered; ${item.metadata.processing_counts.records_stored || 0} stored.</div>`
+                : ""}
             </li>`;
           }
           html += `</ul>`;
