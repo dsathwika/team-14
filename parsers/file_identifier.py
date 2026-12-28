@@ -1,6 +1,7 @@
 """Identify evidence file formats using signatures and content validation."""
 
 from pathlib import Path
+from parsers.parser_registry import is_parser_available
 import csv
 import io
 import json
@@ -214,6 +215,13 @@ def identify_file(file_path):
     result["identified"] = result["detected_format"] not in (
         "Unknown file type",
         "Invalid ZIP archive",
+    )
+
+    result["parser_available"] = is_parser_available(
+        result["detected_format"]
+    )
+    result["is_supported"] = (
+        result["identified"] and result["parser_available"]
     )
 
     if not result["notes"]:
