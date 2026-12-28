@@ -1,12 +1,17 @@
+
 """Identify evidence file formats using signatures and content validation."""
 
-from pathlib import Path
-from parsers.parser_registry import is_parser_available
+from __future__ import annotations
+
 import csv
 import io
 import json
+import re
 import zipfile
 import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from parsers.parser_registry import is_parser_available
 
 
 FILE_SIGNATURES = {
@@ -22,7 +27,28 @@ FILE_SIGNATURES = {
 }
 
 
-def _is_probably_binary(content):
+ISO_LOG_PATTERN = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}"
+    r"(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+"
+    r"[A-Za-z0-9._-]+\s+"
+    r"[A-Za-z0-9_./-]+(?:\[\d+\])?:"
+)
+
+BSD_LOG_PATTERN = re.compile(
+    r"^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+    r"\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+"
+    r"[A-Za-z0-9._-]+\s+"
+    r"[A-Za-z0-9_./-]+(?:\[\d+\])?:"
+)
+
+MALFORMED_LOG_PATTERN = re.compile(
+    r"^[A-Za-z0-9_:+./-]{6,40}\s+"
+    r"[A-Za-z0-9._-]+\s+"
+    r"[A-Za-z0-9_./-]+(?:\[\d+\])?:"
+)
+
+
+def _is_probably_binary(content: bytes) -> bool:
     """Check whether sampled content contains binary indicators."""
 
     if not content:
@@ -32,14 +58,15 @@ def _is_probably_binary(content):
         return True
 
     control_bytes = sum(
-        1 for byte in content
+        1
+        for byte in content
         if byte < 32 and byte not in (9, 10, 12, 13)
     )
 
     return control_bytes / len(content) > 0.10
 
 
-def _detect_json(path):
+def _detect_json(path: Path) -> bool:
     """Validate JSON using the complete file."""
 
     try:
@@ -47,29 +74,64 @@ def _detect_json(path):
             json.load(file)
         return True
 
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ):
         return False
 
 
-def _detect_xml(path):
+def _detect_xml(path: Path) -> bool:
     """Validate XML content."""
 
     try:
-        for _, element in ET.iterparse(path, events=("start",)):
+        for _, _element in ET.iterparse(
+            path,
+            events=("start",),
+        ):
             return True
 
         return False
 
-    except (OSError, ET.ParseError, UnicodeDecodeError):
+    except (
+        OSError,
+        ET.ParseError,
+        UnicodeDecodeError,
+    ):
         return False
 
 
-def _detect_text_format(path):
-    """Identify structured text formats using content validation."""
+def _looks_like_linux_log(text: str) -> bool:
+    """Recognize timestamped Linux log records across multiple lines."""
+
+    matches = 0
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+
+        if not line or line.startswith("#"):
+            continue
+
+        if (
+            ISO_LOG_PATTERN.match(line)
+            or BSD_LOG_PATTERN.match(line)
+            or MALFORMED_LOG_PATTERN.match(line)
+        ):
+            matches += 1
+
+            if matches >= 1:
+                return True
+
+    return False
+
+
+def _detect_text_format(path: Path) -> str | None:
+    """Identify structured text formats through content validation."""
 
     try:
         with path.open("rb") as file:
-            content = file.read(8192)
+            content = file.read(65536)
 
         if _is_probably_binary(content):
             return None
@@ -84,50 +146,47 @@ def _detect_text_format(path):
     if not stripped:
         return None
 
-    # JSON validation uses the complete file.
     if stripped.startswith(("{", "[")) and _detect_json(path):
         return "JSON file"
 
-    # XML validation supports documents without declarations.
     if stripped.startswith("<") and _detect_xml(path):
         return "XML file"
 
-    # CSV identification using consistent columns.
     try:
-        dialect = csv.Sniffer().sniff(text, delimiters=",;\t|")
-        rows = list(csv.reader(io.StringIO(text), dialect))
+        dialect = csv.Sniffer().sniff(
+            text,
+            delimiters=",;\t|",
+        )
+
+        rows = list(
+            csv.reader(
+                io.StringIO(text),
+                dialect,
+            )
+        )
 
         if len(rows) >= 2:
             column_count = len(rows[0])
 
-            if column_count >= 2 and all(
-                len(row) == column_count for row in rows[1:]
+            if (
+                column_count >= 2
+                and all(
+                    len(row) == column_count
+                    for row in rows[1:]
+                )
             ):
                 return "CSV file"
 
     except csv.Error:
         pass
 
-    # Common Linux log patterns.
-    first_line = stripped.splitlines()[0]
-    lower_line = first_line.lower()
-
-    if (
-        first_line.startswith((
-            "Jan ", "Feb ", "Mar ", "Apr ", "May ", "Jun ",
-            "Jul ", "Aug ", "Sep ", "Oct ", "Nov ", "Dec "
-        ))
-        or "sshd[" in lower_line
-        or "systemd[" in lower_line
-        or "kernel:" in lower_line
-    ):
+    if _looks_like_linux_log(text):
         return "Log file"
 
-    # Do not accept arbitrary readable text as forensic evidence.
     return None
 
 
-def identify_file(file_path):
+def identify_file(file_path: str | Path) -> dict:
     """Identify a file using signatures and validated content."""
 
     path = Path(file_path)
@@ -155,14 +214,12 @@ def identify_file(file_path):
         result["notes"] = f"Could not read file: {error}"
         return result
 
-    # 1. Known binary signatures.
     for signature, detected_format in FILE_SIGNATURES.items():
         if header.startswith(signature):
             result["detected_format"] = detected_format
             result["identification_method"] = "File signature"
             break
 
-    # 2. Network capture signatures.
     if header.startswith((
         b"\xd4\xc3\xb2\xa1",
         b"\xa1\xb2\xc3\xd4",
@@ -176,7 +233,6 @@ def identify_file(file_path):
         result["detected_format"] = "PCAPNG network capture"
         result["identification_method"] = "File signature"
 
-    # 3. ZIP-based formats.
     if header.startswith(b"PK\x03\x04"):
         try:
             with zipfile.ZipFile(path) as archive:
@@ -201,16 +257,12 @@ def identify_file(file_path):
                 "ZIP signature found, but archive validation failed."
             )
 
-    # 4. Content analysis.
     if result["identification_method"] == "Unable to identify":
         detected = _detect_text_format(path)
 
         if detected:
             result["detected_format"] = detected
             result["identification_method"] = "Content analysis"
-
-    # No extension-only fallback. File extensions cannot establish
-    # that the uploaded content is actually a supported format.
 
     result["identified"] = result["detected_format"] not in (
         "Unknown file type",
@@ -220,15 +272,25 @@ def identify_file(file_path):
     result["parser_available"] = is_parser_available(
         result["detected_format"]
     )
+
     result["is_supported"] = (
-        result["identified"] and result["parser_available"]
+        result["identified"]
+        and result["parser_available"]
     )
 
     if not result["notes"]:
-        result["notes"] = (
-            "File format identified."
-            if result["identified"]
-            else "File format could not be identified."
-        )
+        if result["is_supported"]:
+            result["notes"] = (
+                "File format identified and a content parser is available."
+            )
+        elif result["identified"]:
+            result["notes"] = (
+                "File format identified, but content extraction "
+                "is not supported."
+            )
+        else:
+            result["notes"] = (
+                "File format could not be identified from its content."
+            )
 
     return result

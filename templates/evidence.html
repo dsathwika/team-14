@@ -1,8 +1,11 @@
+
 {% extends "base.html" %}
+
 {% block title %}Evidence Management | {{ app_name }}{% endblock %}
 {% block page_heading %}Evidence Management &amp; Integrity{% endblock %}
 
 {% block content %}
+
 <div class="forensic-card mb-4">
   <div class="d-flex justify-content-between align-items-center flex-wrap gap-3">
     <div>
@@ -11,19 +14,51 @@
         Every uploaded file receives a unique Evidence ID, immutable SHA-256 hash, and isolated working copy.
       </p>
     </div>
+
     <div class="d-flex gap-2 flex-wrap">
-      <button type="button" id="btnLoadDemoEvidence" class="btn btn-sm btn-outline-info">Load Sample Dataset</button>
-      <button type="button" id="btnClearDemoEvidence" class="btn btn-sm btn-outline-warning">Clear Demo Dataset</button>
-      <a href="{{ url_for('evidence.upload_page') }}" class="btn btn-sm btn-primary">+ Upload Evidence Files</a>
+      <button type="button" id="btnLoadDemoEvidence" class="btn btn-sm btn-outline-info">
+        Load Sample Dataset
+      </button>
+
+      <button type="button" id="btnClearDemoEvidence" class="btn btn-sm btn-outline-warning">
+        Clear Demo Dataset
+      </button>
+
+      <a href="{{ url_for('evidence.upload_page') }}" class="btn btn-sm btn-primary">
+        + Upload Evidence Files
+      </a>
     </div>
   </div>
 </div>
 
 <div class="forensic-card">
-  <div tabindex="0" role="region" aria-label="Evidence files inventory table" class="table-wrapper">
+  <div class="evidence-selection-toolbar d-flex justify-content-between align-items-center flex-wrap gap-3 mb-3">
+    <div>
+      <strong id="selectedEvidenceCount">0 selected</strong>
+      <span class="small text-muted ms-2">Select records to delete.</span>
+    </div>
+
+    <button
+      type="button"
+      id="btnDeleteSelectedEvidence"
+      class="btn btn-sm btn-danger"
+      disabled>
+      Delete Selected
+    </button>
+  </div>
+
+  <div tabindex="0" role="region"
+       aria-label="Evidence files inventory table"
+       class="table-wrapper">
+
     <table class="forensic-table">
       <thead>
         <tr>
+          <th>
+            <input type="checkbox"
+                   id="selectAllEvidence"
+                   aria-label="Select all evidence records">
+          </th>
           <th>Evidence ID</th>
           <th>Filename</th>
           <th>Type / OS</th>
@@ -34,12 +69,18 @@
           <th>Actions</th>
         </tr>
       </thead>
+
       <tbody id="evidenceTableBody">
-        <tr><td colspan="8" class="text-center text-muted py-4">Loading evidence items...</td></tr>
+        <tr>
+          <td colspan="9" class="text-center text-muted py-4">
+            Loading evidence items...
+          </td>
+        </tr>
       </tbody>
     </table>
   </div>
 </div>
+
 {% endblock %}
 
 {% block scripts %}

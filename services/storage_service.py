@@ -7,6 +7,7 @@ import hashlib
 import os
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from dotenv import load_dotenv
 from supabase import create_client
@@ -103,16 +104,22 @@ def download_file(object_key: str) -> bytes:
     if isinstance(response, bytes):
         return response
 
-    if hasattr(response, "data"):
+    if hasattr(response, "data") and isinstance(response.data, bytes):
         return response.data
 
-    raise RuntimeError("Storage returned an unexpected download response.")
+    raise RuntimeError(
+        "Storage returned an unexpected download response."
+    )
 
 
 def download_sha256(object_key: str) -> str:
     return hashlib.sha256(download_file(object_key)).hexdigest()
 
 
-def delete_file(object_key: str):
+def delete_file(object_key: str) -> Any:
+    """Delete one validated object from the private evidence bucket."""
     key = validate_object_key(object_key)
+
+    # Supabase raises on API failures. Do not silently treat a failed
+    # Storage request as a successful evidence deletion.
     return get_bucket().remove([key])

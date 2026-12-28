@@ -798,30 +798,50 @@ def ingest_evidence_file(
         )
 
     # Persist the preserved original in private Supabase Storage.
+    # Measure this separately because it is a synchronous network operation.
     object_key = f"evidence/original/{evidence_uid}/{safe_name}"
+
+    storage_upload_started = perf_counter()
+
     upload_storage_file(
         original_dest,
         object_key,
         content_type="application/octet-stream",
     )
+
+    storage_upload_seconds = round(
+        perf_counter() - storage_upload_started,
+        3,
+    )
+
     session.info.setdefault("pending_storage_uploads", []).append(object_key)
 
     evidence.original_path = object_key
     evidence.working_path = None
+
     stored_metadata["storage"] = {
         "provider": "supabase",
         "bucket": "forensic-files",
         "object_key": object_key,
         "private": True,
     }
+
+    # Include the Storage upload in the final ingestion duration.
+    processing_counts["storage_upload_seconds"] = storage_upload_seconds
+    processing_counts["duration_seconds"] = round(
+        perf_counter() - ingestion_started,
+        3,
+    )
+
+    stored_metadata["processing_counts"] = processing_counts
     evidence.metadata_json = json.dumps(stored_metadata)
+
     session.flush()
 
     # Defer local deletion until the outer database transaction commits.
     session.info.setdefault(
         "pending_local_upload_cleanup", []
     ).append({"object_key": object_key, "path": str(original_dest)})
-
     return evidence
 
 

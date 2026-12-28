@@ -970,6 +970,28 @@ body {
   background-color: rgba(56, 189, 248, 0.06);
 }
 
+.evidence-selection-toolbar {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: rgba(17, 24, 39, 0.72);
+}
+
+.evidence-select-column {
+  width: 44px;
+  text-align: center;
+}
+
+.evidence-select {
+  width: 17px;
+  height: 17px;
+  cursor: pointer;
+}
+
+.forensic-table tbody tr.is-selected {
+  background-color: rgba(56, 189, 248, 0.12);
+}
+
 /* Native <dialog> Modals */
 dialog.forensic-dialog {
   background-color: var(--bg-surface);
@@ -1184,5 +1206,269 @@ dialog.forensic-dialog::backdrop {
   .table-wrapper,
   dialog.forensic-dialog {
     border: 1px solid CanvasText;
+  }
+}
+
+/* =========================================================
+   FINAL PRESENTATION POLISH â€” DF FORENSIC TIMELINE
+   Additive styles; preserves existing page functionality.
+   ========================================================= */
+
+:root {
+  --accent-glow: rgba(56, 189, 248, 0.16);
+  --surface-glass: rgba(17, 24, 39, 0.94);
+}
+
+body {
+  background:
+    radial-gradient(ellipse at 75% 0%, rgba(30, 64, 100, 0.16), transparent 42%),
+    var(--bg-canvas);
+}
+
+.sidebar {
+  background: linear-gradient(180deg, #101a2b 0%, #0a1120 100%);
+  border-right-color: rgba(71, 85, 105, 0.45);
+  padding: 1.4rem 1rem;
+}
+
+.brand-block {
+  padding: 0.7rem 0.65rem 1.2rem;
+}
+
+.brand-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #164e75, #0c2945);
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 22px rgba(56, 189, 248, 0.12);
+}
+
+.brand-title {
+  font-size: 1.04rem;
+  letter-spacing: -0.02em;
+}
+
+.brand-subtitle {
+  padding-left: 2.85rem;
+  line-height: 1.5;
+}
+
+.nav-section-label {
+  margin-top: 0.4rem;
+  font-size: 0.67rem;
+  letter-spacing: 0.12em;
+  color: #71839d;
+}
+
+.nav-link-item {
+  min-height: 40px;
+  border-radius: 9px;
+  padding: 0.62rem 0.75rem;
+}
+
+.nav-link-item.active {
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.17), rgba(56, 189, 248, 0.055));
+  border-color: rgba(56, 189, 248, 0.28);
+  box-shadow: inset 3px 0 0 var(--accent-primary);
+}
+
+.nav-link-item:hover {
+  transform: translateX(2px);
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  min-height: 68px;
+  background: var(--surface-glass);
+  backdrop-filter: blur(14px);
+  border-bottom-color: rgba(71, 85, 105, 0.45);
+  padding: 0.8rem 1.7rem;
+}
+
+.topbar h1 {
+  letter-spacing: -0.025em;
+}
+
+.page-body {
+  padding: 1.7rem;
+  max-width: 1800px;
+  width: 100%;
+  margin-inline: auto;
+}
+
+.forensic-card,
+.stat-card {
+  background: linear-gradient(155deg, rgba(23, 33, 51, 0.98), rgba(15, 23, 38, 0.98));
+  border-color: rgba(71, 85, 105, 0.48);
+  border-radius: 13px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.13);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.forensic-card:hover,
+.stat-card:hover {
+  border-color: rgba(56, 189, 248, 0.38);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.2);
+}
+
+.forensic-card {
+  padding: 1.3rem;
+}
+
+.forensic-card-header {
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid rgba(71, 85, 105, 0.28);
+}
+
+.forensic-card-title {
+  letter-spacing: -0.015em;
+}
+
+.stat-card {
+  position: relative;
+  overflow: hidden;
+  padding: 1.1rem 1.15rem;
+  min-height: 118px;
+}
+
+.stat-card::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent-primary), transparent 75%);
+  opacity: 0.7;
+}
+
+.stat-card:nth-child(3n + 2)::after {
+  background: linear-gradient(90deg, #34d399, transparent 75%);
+}
+
+.stat-card:nth-child(3n)::after {
+  background: linear-gradient(90deg, #a78bfa, transparent 75%);
+}
+
+.stat-label {
+  font-size: 0.72rem;
+  letter-spacing: 0.075em;
+}
+
+.stat-value {
+  font-size: clamp(1.55rem, 2vw, 1.9rem);
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-sub {
+  line-height: 1.4;
+}
+
+.forensic-notice {
+  border-radius: 12px;
+  padding: 1.15rem 1.3rem;
+  background: linear-gradient(110deg, rgba(14, 116, 144, 0.16), rgba(17, 24, 39, 0.8));
+  border-color: rgba(56, 189, 248, 0.28);
+}
+
+.btn {
+  border-radius: 8px;
+  font-weight: 550;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.btn:hover {
+  transform: translateY(-1px);
+}
+
+.btn-primary {
+  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.2);
+}
+
+.form-control,
+.form-select {
+  border-radius: 8px;
+  min-height: 38px;
+}
+
+.table-wrapper {
+  border-radius: 10px;
+  border-color: rgba(71, 85, 105, 0.45);
+}
+
+.forensic-table th {
+  background: #18253a;
+  letter-spacing: 0.055em;
+}
+
+.forensic-table tbody tr {
+  transition: background-color 0.15s ease;
+}
+
+canvas {
+  max-width: 100%;
+}
+
+a:focus-visible,
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 3px;
+}
+
+@media (max-width: 991px) {
+  .sidebar {
+    position: relative;
+    height: auto;
+    max-height: none;
+    padding: 1rem;
+  }
+
+  .sidebar .nav-links {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .sidebar .nav-link-item {
+    font-size: 0.8rem;
+  }
+
+  .topbar {
+    position: relative;
+    padding: 0.85rem 1rem;
+  }
+
+  .page-body {
+    padding: 1rem;
+  }
+}
+
+@media (max-width: 575px) {
+  .page-body {
+    padding: 0.8rem;
+  }
+
+  .topbar-meta {
+    width: 100%;
+  }
+
+  .topbar-meta > * {
+    max-width: 100%;
+  }
+
+  .forensic-card {
+    padding: 1rem;
+  }
+
+  .stat-card {
+    min-height: 108px;
+    padding: 0.85rem;
   }
 }

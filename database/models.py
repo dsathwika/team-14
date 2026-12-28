@@ -53,13 +53,22 @@ class Evidence(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
 
     events: Mapped[list["Event"]] = relationship(
-        "Event", back_populates="evidence", cascade="all, delete-orphan"
+        "Event",
+        back_populates="evidence",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     anomalies: Mapped[list["TimestampAnomaly"]] = relationship(
-        "TimestampAnomaly", back_populates="evidence", cascade="all, delete-orphan"
+        "TimestampAnomaly",
+        back_populates="evidence",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     processing_logs: Mapped[list["ProcessingLog"]] = relationship(
-        "ProcessingLog", back_populates="evidence", cascade="all, delete-orphan"
+        "ProcessingLog",
+        back_populates="evidence",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
 
@@ -105,10 +114,16 @@ class Event(Base):
 
     evidence: Mapped["Evidence"] = relationship("Evidence", back_populates="events")
     anomalies: Mapped[list["TimestampAnomaly"]] = relationship(
-        "TimestampAnomaly", back_populates="event", cascade="all, delete-orphan"
+        "TimestampAnomaly",
+        back_populates="event",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     correlation_links: Mapped[list["CorrelationRelationship"]] = relationship(
-        "CorrelationRelationship", back_populates="event", cascade="all, delete-orphan"
+        "CorrelationRelationship",
+        back_populates="event",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
     __table_args__ = (

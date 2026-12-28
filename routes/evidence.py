@@ -22,12 +22,15 @@ from services.evidence_service import (
     ingest_evidence_file,
     load_sample_dataset,
     log_audit,
+    queue_storage_delete_after_commit,
     verify_evidence_hash,
 )
 
 logger = logging.getLogger(__name__)
 
 evidence_bp = Blueprint("evidence", __name__)
+
+MAX_BULK_DELETE = 100
 
 
 def _actor() -> str:
@@ -37,7 +40,7 @@ def _actor() -> str:
 def _serialize_evidence(ev: Evidence) -> dict:
     try:
         metadata = json.loads(ev.metadata_json) if ev.metadata_json else {}
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, TypeError):
         metadata = {}
 
     return {
@@ -64,6 +67,136 @@ def _serialize_evidence(ev: Evidence) -> dict:
         "error_summary": ev.error_summary,
         "metadata": metadata,
     }
+
+
+def _refresh_analysis(db) -> None:
+    """Refresh anomaly and correlation results after evidence removal."""
+    from core.anomaly_detector import run_anomaly_detection
+    from core.correlation_engine import run_cross_source_correlation
+
+    run_anomaly_detection(
+        db,
+        reference_time_utc=Config.get_investigation_reference_time(),
+        clock_discrepancy_threshold_seconds=(
+            Config.CLOCK_DISCREPANCY_THRESHOLD_SECONDS
+        ),
+    )
+
+    run_cross_source_correlation(
+        db,
+        time_window_minutes=Config.DEFAULT_CORRELATION_WINDOW_MINUTES,
+    )
+
+
+def _queue_evidence_file_cleanup(db, evidence: Evidence) -> None:
+    """Queue preserved originals and any legacy working files for cleanup."""
+    for path_string in (evidence.original_path, evidence.working_path):
+        if path_string:
+            queue_storage_delete_after_commit(db, path_string)
+
+
+def _delete_evidence_records(db, evidence_records: list[Evidence]) -> list[dict]:
+    """
+    Delete selected database records in one transaction.
+
+    Storage cleanup runs after commit. Its failures are returned separately,
+    because a committed database deletion cannot safely be represented as a
+    fully successful file deletion when an object remains in Storage.
+    """
+    deleted = []
+
+    for evidence in evidence_records:
+        uid = evidence.evidence_uid
+        filename = evidence.original_filename
+
+        _queue_evidence_file_cleanup(db, evidence)
+
+        log_audit(
+            db,
+            action="EVIDENCE_DELETED",
+            actor=_actor(),
+            target_type="Evidence",
+            target_id=uid,
+            details=(
+                f"Deleted evidence record '{filename}' ({uid}) "
+                "and its associated database records."
+            ),
+        )
+
+        deleted.append({
+            "id": evidence.id,
+            "evidence_uid": uid,
+            "filename": filename,
+        })
+
+        db.delete(evidence)
+
+    db.flush()
+
+    return deleted
+
+
+def _finalize_deletion_response(db, deleted: list[dict]) -> tuple[dict, int]:
+    """Commit deletion, refresh analysis, and finalize Storage cleanup."""
+    db.commit()
+
+    analysis_refresh_error = None
+
+    try:
+        _refresh_analysis(db)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        analysis_refresh_error = f"{type(exc).__name__}: {exc}"
+        logger.exception(
+            "Evidence database deletion committed, but analysis refresh failed."
+        )
+
+    cleanup_errors = finalize_pending_storage_deletes(db)
+
+    if cleanup_errors or analysis_refresh_error:
+        logger.error(
+            "Evidence database deletion committed with follow-up errors: "
+            "analysis_refresh=%s, storage_cleanup=%s",
+            analysis_refresh_error,
+            cleanup_errors,
+        )
+
+        failed = []
+
+        if cleanup_errors:
+            failed = [
+                {
+                    "evidence_id": item["id"],
+                    "message": (
+                        "Database record was deleted, but preserved-file "
+                        "cleanup failed. Storage cleanup requires attention."
+                    ),
+                }
+                for item in deleted
+            ]
+
+        return {
+            "status": "partial",
+            "deleted_count": len(deleted),
+            "failed": failed,
+            "analysis_refresh_error": analysis_refresh_error,
+            "storage_cleanup_errors": cleanup_errors,
+            "message": (
+                f"Deleted {len(deleted)} database record(s), but "
+                "follow-up cleanup or analysis refresh requires attention."
+            ),
+        }, 207
+
+    return {
+        "status": "ok",
+        "deleted_count": len(deleted),
+        "failed": [],
+        "message": (
+            f"Successfully deleted {len(deleted)} evidence record(s) "
+            "and completed file cleanup."
+        ),
+    }, 200
 
 
 @evidence_bp.route("/evidence")
@@ -163,20 +296,16 @@ def api_list_evidence():
     db = SessionLocal()
 
     try:
-        q = db.query(Evidence).order_by(
-            Evidence.upload_date.desc()
-        )
+        q = db.query(Evidence).order_by(Evidence.upload_date.desc())
 
         if demo_mode == "uploaded":
             q = q.filter(Evidence.is_demo.is_(False))
         elif demo_mode == "demo":
             q = q.filter(Evidence.is_demo.is_(True))
 
-        items = [_serialize_evidence(ev) for ev in q.all()]
-
         return jsonify({
             "status": "ok",
-            "evidence": items,
+            "evidence": [_serialize_evidence(ev) for ev in q.all()],
         })
 
     finally:
@@ -186,7 +315,6 @@ def api_list_evidence():
 @evidence_bp.route("/api/evidence/upload", methods=["POST"])
 def api_upload_evidence():
     """Upload and process one or more evidence files."""
-
     files = (
         request.files.getlist("files")
         or request.files.getlist("file")
@@ -199,9 +327,8 @@ def api_upload_evidence():
         }), 400
 
     include_meta = (
-        request.form.get(
-            "include_metadata_events", "true"
-        ).lower() == "true"
+        request.form.get("include_metadata_events", "true").lower()
+        == "true"
     )
 
     db = SessionLocal()
@@ -210,7 +337,6 @@ def api_upload_evidence():
 
     try:
         for file_obj in files:
-
             if not file_obj or not file_obj.filename:
                 continue
 
@@ -224,7 +350,6 @@ def api_upload_evidence():
                     file_obj.filename,
                 )
 
-                # Each file gets an independent database savepoint.
                 with db.begin_nested():
                     ev = ingest_evidence_file(
                         db,
@@ -262,6 +387,7 @@ def api_upload_evidence():
                     db,
                     failed_keys,
                 )
+
                 if cleanup_errors:
                     logger.error(
                         "Failed-file Storage cleanup errors: %s",
@@ -273,8 +399,6 @@ def api_upload_evidence():
                     "error": str(exc),
                 })
 
-        logger.info("Committing evidence upload transaction.")
-
         db.commit()
         confirm_pending_storage_uploads(db)
 
@@ -284,35 +408,34 @@ def api_upload_evidence():
             else 400
         )
 
-        return (
-            jsonify({
-                "status": "ok" if results else "error",
-                "uploaded": results,
-                "errors": errors,
-                "message": (
-                    f"Processed {len(results)} file(s)"
-                    + (
-                        f" with {len(errors)} failure(s)."
-                        if errors
-                        else " successfully."
-                    )
-                ),
-            }),
-            status_code,
-        )
+        return jsonify({
+            "status": "ok" if results else "error",
+            "uploaded": results,
+            "errors": errors,
+            "message": (
+                f"Processed {len(results)} file(s)"
+                + (
+                    f" with {len(errors)} failure(s)."
+                    if errors
+                    else " successfully."
+                )
+            ),
+        }), status_code
 
     except Exception:
         logger.exception(
-            "CRITICAL: Unexpected failure in evidence upload API. "
-            "Check ingestion, anomaly detection, correlation, "
-            "and database commit operations."
+            "Unexpected failure in evidence upload API."
         )
 
         db.rollback()
         cleanup_errors = cleanup_pending_storage_uploads(db)
         discard_pending_storage_deletes(db)
+
         if cleanup_errors:
-            logger.error("Storage rollback cleanup errors: %s", cleanup_errors)
+            logger.error(
+                "Storage rollback cleanup errors: %s",
+                cleanup_errors,
+            )
 
         return jsonify({
             "status": "error",
@@ -325,13 +448,9 @@ def api_upload_evidence():
         db.close()
 
 
-@evidence_bp.route(
-    "/api/evidence/<int:evidence_id>",
-    methods=["GET"],
-)
+@evidence_bp.route("/api/evidence/<int:evidence_id>", methods=["GET"])
 def api_get_evidence(evidence_id: int):
     """Get detailed evidence metadata and processing logs."""
-
     db = SessionLocal()
 
     try:
@@ -380,7 +499,6 @@ def api_get_evidence(evidence_id: int):
 )
 def api_verify_evidence(evidence_id: int):
     """Recalculate SHA-256 hash and compare against stored digest."""
-
     db = SessionLocal()
 
     try:
@@ -438,75 +556,40 @@ def api_verify_evidence(evidence_id: int):
     methods=["DELETE"],
 )
 def api_delete_evidence(evidence_id: int):
-    """Delete an evidence record and refresh analysis."""
-
+    """Delete one evidence record and its associated records."""
     db = SessionLocal()
 
     try:
-        ev = db.query(Evidence).filter(
+        evidence = db.query(Evidence).filter(
             Evidence.id == evidence_id
         ).first()
 
-        if not ev:
+        if not evidence:
             return jsonify({
                 "status": "error",
                 "message": "Evidence not found.",
             }), 404
 
-        uid = ev.evidence_uid
-        fname = ev.original_filename
+        deleted = _delete_evidence_records(db, [evidence])
+        payload, status_code = _finalize_deletion_response(db, deleted)
 
-        for path_string in (ev.original_path, ev.working_path):
-            if path_string:
-                from services.evidence_service import queue_storage_delete_after_commit
-                queue_storage_delete_after_commit(db, path_string)
+        if payload.get("analysis_refresh_error"):
+            payload["message"] = (
+                f"Evidence {deleted[0]['evidence_uid']} was removed "
+                "from the database, but analysis refresh needs attention."
+            )
+        elif payload.get("failed"):
+            payload["message"] = (
+                f"Evidence {deleted[0]['evidence_uid']} was removed "
+                "from the database, but file cleanup needs attention."
+            )
+        else:
+            payload["message"] = (
+                f"Deleted evidence {deleted[0]['evidence_uid']} "
+                "and completed file cleanup."
+            )
 
-        db.delete(ev)
-        db.flush()
-
-        from core.anomaly_detector import run_anomaly_detection
-        from core.correlation_engine import (
-            run_cross_source_correlation,
-        )
-
-        run_anomaly_detection(
-            db,
-            reference_time_utc=(
-                Config.get_investigation_reference_time()
-            ),
-            clock_discrepancy_threshold_seconds=(
-                Config.CLOCK_DISCREPANCY_THRESHOLD_SECONDS
-            ),
-        )
-
-        run_cross_source_correlation(
-            db,
-            time_window_minutes=(
-                Config.DEFAULT_CORRELATION_WINDOW_MINUTES
-            ),
-        )
-
-        log_audit(
-            db,
-            action="EVIDENCE_DELETED",
-            actor=_actor(),
-            target_type="Evidence",
-            target_id=uid,
-            details=(
-                f"Deleted evidence '{fname}' ({uid}) "
-                "and refreshed timeline analysis."
-            ),
-        )
-
-        db.commit()
-        deletion_errors = finalize_pending_storage_deletes(db)
-        if deletion_errors:
-            logger.error("Post-commit evidence file cleanup errors: %s", deletion_errors)
-
-        return jsonify({
-            "status": "ok",
-            "message": f"Deleted evidence {uid}.",
-        })
+        return jsonify(payload), status_code
 
     except Exception:
         logger.exception(
@@ -526,10 +609,105 @@ def api_delete_evidence(evidence_id: int):
         db.close()
 
 
+@evidence_bp.route("/api/evidence/bulk", methods=["DELETE"])
+def api_bulk_delete_evidence():
+    """Delete multiple selected evidence records in one operation."""
+    body = request.get_json(silent=True) or {}
+    raw_ids = body.get("evidence_ids")
+
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return jsonify({
+            "status": "error",
+            "message": "Select at least one evidence record.",
+        }), 400
+
+    if len(raw_ids) > MAX_BULK_DELETE:
+        return jsonify({
+            "status": "error",
+            "message": (
+                f"A maximum of {MAX_BULK_DELETE} records can be "
+                "deleted in one operation."
+            ),
+        }), 400
+
+    try:
+        evidence_ids = list(dict.fromkeys(
+            int(value) for value in raw_ids
+        ))
+    except (TypeError, ValueError):
+        return jsonify({
+            "status": "error",
+            "message": "Evidence IDs must be valid integers.",
+        }), 400
+
+    if any(value <= 0 for value in evidence_ids):
+        return jsonify({
+            "status": "error",
+            "message": "Evidence IDs must be positive integers.",
+        }), 400
+
+    db = SessionLocal()
+
+    try:
+        records = (
+            db.query(Evidence)
+            .filter(Evidence.id.in_(evidence_ids))
+            .order_by(Evidence.id.asc())
+            .all()
+        )
+
+        found_ids = {record.id for record in records}
+        missing_ids = [
+            value for value in evidence_ids
+            if value not in found_ids
+        ]
+
+        deleted = _delete_evidence_records(db, records)
+
+        payload, status_code = _finalize_deletion_response(db, deleted)
+
+        failed = list(payload.get("failed", []))
+        failed.extend({
+            "evidence_id": missing_id,
+            "message": "Evidence record was not found.",
+        } for missing_id in missing_ids)
+
+        payload["failed"] = failed
+
+        if missing_ids and not deleted:
+            payload["status"] = "error"
+            payload["message"] = (
+                "None of the selected evidence records could be found."
+            )
+            status_code = 404
+        elif missing_ids:
+            payload["status"] = "partial"
+            payload["message"] = (
+                f"Deleted {len(deleted)} record(s); "
+                f"{len(missing_ids)} selected record(s) were not found."
+            )
+            status_code = 207
+
+        return jsonify(payload), status_code
+
+    except Exception:
+        logger.exception("Bulk evidence deletion failed.")
+
+        db.rollback()
+        discard_pending_storage_deletes(db)
+
+        return jsonify({
+            "status": "error",
+            "message": "Bulk evidence deletion failed.",
+        }), 500
+
+    finally:
+        db.close()
+
+
 @evidence_bp.route("/api/demo/load", methods=["POST"])
 def api_load_demo():
     """Load synthetic demonstration evidence dataset."""
-
     db = SessionLocal()
 
     try:
@@ -552,8 +730,12 @@ def api_load_demo():
         db.rollback()
         cleanup_errors = cleanup_pending_storage_uploads(db)
         discard_pending_storage_deletes(db)
+
         if cleanup_errors:
-            logger.error("Demo rollback Storage cleanup errors: %s", cleanup_errors)
+            logger.error(
+                "Demo rollback Storage cleanup errors: %s",
+                cleanup_errors,
+            )
 
         return jsonify({
             "status": "error",
@@ -567,7 +749,6 @@ def api_load_demo():
 @evidence_bp.route("/api/demo/clear", methods=["POST"])
 def api_clear_demo():
     """Clear demonstration dataset while preserving user uploads."""
-
     db = SessionLocal()
 
     try:
@@ -578,18 +759,34 @@ def api_clear_demo():
 
         db.commit()
         deletion_errors = finalize_pending_storage_deletes(db)
+
         if deletion_errors:
-            logger.error("Demo cleanup errors: %s", deletion_errors)
+            logger.error(
+                "Demo cleanup errors: %s",
+                deletion_errors,
+            )
+
+            return jsonify({
+                "status": "partial",
+                "removed_count": removed,
+                "cleanup_errors": deletion_errors,
+                "message": (
+                    "Demo database records were removed, but some "
+                    "preserved files could not be deleted from Storage."
+                ),
+            }), 207
 
         return jsonify({
             "status": "ok",
             "removed_count": removed,
+            "message": "Demonstration evidence and files were removed.",
         })
 
     except Exception:
         logger.exception("Failed to clear demonstration dataset.")
 
         db.rollback()
+        discard_pending_storage_deletes(db)
 
         return jsonify({
             "status": "error",
