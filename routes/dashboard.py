@@ -5,7 +5,7 @@ from __future__ import annotations
 from flask import Blueprint, jsonify, redirect, render_template, request, session as flask_session, url_for
 
 from config import Config
-from database.db import SessionLocal
+from database.db import SessionLocal, get_engine
 from database.models import AuditLog
 from services.event_service import get_dashboard_stats
 from services.evidence_service import log_audit
