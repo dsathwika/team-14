@@ -14,6 +14,11 @@ from database.db import SessionLocal
 from database.models import Event, Evidence, ProcessingLog
 from services.evidence_service import (
     clear_demo_dataset,
+    cleanup_pending_storage_uploads,
+    cleanup_storage_upload_keys,
+    confirm_pending_storage_uploads,
+    discard_pending_storage_deletes,
+    finalize_pending_storage_deletes,
     ingest_evidence_file,
     load_sample_dataset,
     log_audit,
@@ -209,22 +214,29 @@ def api_upload_evidence():
             if not file_obj or not file_obj.filename:
                 continue
 
+            pending_before = set(
+                db.info.get("pending_storage_uploads", [])
+            )
+
             try:
                 logger.info(
                     "Starting evidence ingestion: %s",
                     file_obj.filename,
                 )
 
-                ev = ingest_evidence_file(
-                    db,
-                    file_storage=file_obj,
-                    actor=_actor(),
-                    is_demo=False,
-                    include_metadata_events=include_meta,
-                    auto_analyze=False,
-                )
+                # Each file gets an independent database savepoint.
+                with db.begin_nested():
+                    ev = ingest_evidence_file(
+                        db,
+                        file_storage=file_obj,
+                        actor=_actor(),
+                        is_demo=False,
+                        include_metadata_events=include_meta,
+                        auto_analyze=False,
+                    )
+                    serialized = _serialize_evidence(ev)
 
-                results.append(_serialize_evidence(ev))
+                results.append(serialized)
 
                 logger.info(
                     "Evidence ingestion completed: %s (ID: %s)",
@@ -238,6 +250,24 @@ def api_upload_evidence():
                     file_obj.filename,
                 )
 
+                pending_after = db.info.get(
+                    "pending_storage_uploads", []
+                )
+                failed_keys = [
+                    key for key in pending_after
+                    if key not in pending_before
+                ]
+
+                cleanup_errors = cleanup_storage_upload_keys(
+                    db,
+                    failed_keys,
+                )
+                if cleanup_errors:
+                    logger.error(
+                        "Failed-file Storage cleanup errors: %s",
+                        cleanup_errors,
+                    )
+
                 errors.append({
                     "filename": file_obj.filename,
                     "error": str(exc),
@@ -246,6 +276,7 @@ def api_upload_evidence():
         logger.info("Committing evidence upload transaction.")
 
         db.commit()
+        confirm_pending_storage_uploads(db)
 
         status_code = (
             201 if results and not errors
@@ -278,6 +309,10 @@ def api_upload_evidence():
         )
 
         db.rollback()
+        cleanup_errors = cleanup_pending_storage_uploads(db)
+        discard_pending_storage_deletes(db)
+        if cleanup_errors:
+            logger.error("Storage rollback cleanup errors: %s", cleanup_errors)
 
         return jsonify({
             "status": "error",
@@ -423,7 +458,8 @@ def api_delete_evidence(evidence_id: int):
 
         for path_string in (ev.original_path, ev.working_path):
             if path_string:
-                Path(path_string).unlink(missing_ok=True)
+                from services.evidence_service import queue_storage_delete_after_commit
+                queue_storage_delete_after_commit(db, path_string)
 
         db.delete(ev)
         db.flush()
@@ -463,6 +499,9 @@ def api_delete_evidence(evidence_id: int):
         )
 
         db.commit()
+        deletion_errors = finalize_pending_storage_deletes(db)
+        if deletion_errors:
+            logger.error("Post-commit evidence file cleanup errors: %s", deletion_errors)
 
         return jsonify({
             "status": "ok",
@@ -476,6 +515,7 @@ def api_delete_evidence(evidence_id: int):
         )
 
         db.rollback()
+        discard_pending_storage_deletes(db)
 
         return jsonify({
             "status": "error",
@@ -499,6 +539,7 @@ def api_load_demo():
         )
 
         db.commit()
+        confirm_pending_storage_uploads(db)
 
         return jsonify({
             "status": "ok",
@@ -509,6 +550,10 @@ def api_load_demo():
         logger.exception("Failed to load demonstration dataset.")
 
         db.rollback()
+        cleanup_errors = cleanup_pending_storage_uploads(db)
+        discard_pending_storage_deletes(db)
+        if cleanup_errors:
+            logger.error("Demo rollback Storage cleanup errors: %s", cleanup_errors)
 
         return jsonify({
             "status": "error",
@@ -532,6 +577,9 @@ def api_clear_demo():
         )
 
         db.commit()
+        deletion_errors = finalize_pending_storage_deletes(db)
+        if deletion_errors:
+            logger.error("Demo cleanup errors: %s", deletion_errors)
 
         return jsonify({
             "status": "ok",

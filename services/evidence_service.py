@@ -25,6 +25,12 @@ from core.evidence_integrity import (
     verify_file_integrity,
 )
 from database.models import AuditLog, Event, Evidence, ProcessingLog
+from services.storage_service import (
+    delete_file as delete_storage_file,
+    download_sha256,
+    is_storage_object_key,
+    upload_file as upload_storage_file,
+)
 
 from parsers import (
     build_metadata_events,
@@ -32,6 +38,90 @@ from parsers import (
 )
 from parsers.file_identifier import identify_file
 from parsers.parser_registry import get_parser, iter_evidence_file
+
+
+def cleanup_storage_upload_keys(
+    session: Session,
+    keys: list[str],
+) -> list[str]:
+    """Remove only Storage uploads belonging to a failed file savepoint."""
+    pending = session.info.setdefault("pending_storage_uploads", [])
+    errors = []
+
+    for key in keys:
+        while key in pending:
+            pending.remove(key)
+
+        # Keep the local recovery copy when this file's savepoint fails.
+        local_cleanup = session.info.get("pending_local_upload_cleanup", [])
+        session.info["pending_local_upload_cleanup"] = [
+            item for item in local_cleanup
+            if item.get("object_key") != key
+        ]
+
+        try:
+            delete_storage_file(key)
+        except Exception as exc:
+            errors.append(f"{key}: {exc}")
+
+    if not pending:
+        session.info.pop("pending_storage_uploads", None)
+
+    return errors
+
+
+def cleanup_pending_storage_uploads(session: Session) -> list[str]:
+    """Delete Storage objects uploaded by a transaction that did not commit."""
+    keys = session.info.pop("pending_storage_uploads", [])
+    errors = []
+    for key in keys:
+        try:
+            delete_storage_file(key)
+        except Exception as exc:
+            errors.append(f"{key}: {exc}")
+    return errors
+
+
+def confirm_pending_storage_uploads(session: Session) -> None:
+    """Finalize Storage uploads after the database transaction commits."""
+    session.info.pop("pending_storage_uploads", None)
+
+    # Local originals are retained until PostgreSQL confirms the commit.
+    local_paths = session.info.pop("pending_local_upload_cleanup", [])
+    for item in local_paths:
+        try:
+            Path(item["path"]).unlink(missing_ok=True)
+        except (OSError, KeyError, TypeError):
+            # Retain the local recovery copy if cleanup cannot be completed.
+            pass
+
+
+def queue_storage_delete_after_commit(session: Session, path: str | None) -> None:
+    """Defer removal until the database transaction has committed."""
+    if path:
+        session.info.setdefault("pending_storage_deletes", []).append(path)
+
+
+def finalize_pending_storage_deletes(session: Session) -> list[str]:
+    """Remove queued Storage objects or legacy local files after commit."""
+    paths = session.info.pop("pending_storage_deletes", [])
+    errors = []
+    for value in paths:
+        try:
+            if is_storage_object_key(value):
+                delete_storage_file(value)
+            else:
+                local_path = Path(value)
+                if local_path.is_file():
+                    local_path.unlink(missing_ok=True)
+        except Exception as exc:
+            errors.append(f"{value}: {exc}")
+    return errors
+
+
+def discard_pending_storage_deletes(session: Session) -> None:
+    """Cancel deferred deletion when the database transaction rolls back."""
+    session.info.pop("pending_storage_deletes", None)
 
 
 class DuplicateEvidenceError(ValueError):
@@ -707,6 +797,31 @@ def ingest_evidence_file(
             ),
         )
 
+    # Persist the preserved original in private Supabase Storage.
+    object_key = f"evidence/original/{evidence_uid}/{safe_name}"
+    upload_storage_file(
+        original_dest,
+        object_key,
+        content_type="application/octet-stream",
+    )
+    session.info.setdefault("pending_storage_uploads", []).append(object_key)
+
+    evidence.original_path = object_key
+    evidence.working_path = None
+    stored_metadata["storage"] = {
+        "provider": "supabase",
+        "bucket": "forensic-files",
+        "object_key": object_key,
+        "private": True,
+    }
+    evidence.metadata_json = json.dumps(stored_metadata)
+    session.flush()
+
+    # Defer local deletion until the outer database transaction commits.
+    session.info.setdefault(
+        "pending_local_upload_cleanup", []
+    ).append({"object_key": object_key, "path": str(original_dest)})
+
     return evidence
 
 
@@ -718,10 +833,26 @@ def verify_evidence_hash(
 ) -> dict[str, Any]:
     """Recalculate SHA-256 on preserved file and write AuditLog."""
 
-    result = verify_file_integrity(
-        evidence.original_path,
-        evidence.sha256_hash,
-    )
+    if is_storage_object_key(evidence.original_path):
+        actual_hash = download_sha256(evidence.original_path)
+        verified = actual_hash == evidence.sha256_hash
+        result = {
+            "verified": verified,
+            "status": "VERIFIED" if verified else "MISMATCH",
+            "expected_sha256": evidence.sha256_hash,
+            "actual_sha256": actual_hash,
+            "checked_at": datetime.now(timezone.utc).replace(tzinfo=None),
+            "message": (
+                "Stored evidence matches its original SHA-256 hash."
+                if verified
+                else "Stored evidence does not match its original SHA-256 hash."
+            ),
+        }
+    else:
+        result = verify_file_integrity(
+            evidence.original_path,
+            evidence.sha256_hash,
+        )
 
     evidence.integrity_status = result["status"]
     evidence.hash_verified_at = result["checked_at"]
@@ -863,12 +994,8 @@ def clear_demo_dataset(
     for ev in demo_records:
 
         for path_str in (ev.original_path, ev.working_path):
-
             if path_str:
-                p = Path(path_str)
-
-                if p.is_file():
-                    p.unlink(missing_ok=True)
+                queue_storage_delete_after_commit(session, path_str)
 
         session.delete(ev)
 

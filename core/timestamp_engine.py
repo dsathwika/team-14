@@ -183,7 +183,7 @@ def normalize_timestamp(
             return TimestampResult(
                 original_timestamp=raw_str,
                 normalized_utc=parsed,
-                normalized_iso=parsed.strftime("%Y-%m-%dT%H:%M:%S") + " (assumed UTC)",
+                normalized_iso=parsed.strftime("%Y-%m-%dT%H:%M:%S"),
                 original_timezone="Unknown (Syslog omits TZ)",
                 timezone_known=False,
                 status="ASSUMED_UTC_FROM_NAIVE",
@@ -225,7 +225,7 @@ def normalize_timestamp(
             return TimestampResult(
                 original_timestamp=raw_str,
                 normalized_utc=parsed,
-                normalized_iso=parsed.strftime("%Y-%m-%dT%H:%M:%S") + " (assumed UTC)",
+                normalized_iso=parsed.strftime("%Y-%m-%dT%H:%M:%S"),
                 original_timezone="Unknown",
                 timezone_known=False,
                 status="ASSUMED_UTC_FROM_NAIVE",
@@ -369,7 +369,7 @@ def normalize_timestamp(
         parsed_dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
         if parsed_dt.microsecond
         else parsed_dt.strftime("%Y-%m-%dT%H:%M:%S")
-    ) + " (assumed UTC)"
+    )
     return TimestampResult(
         original_timestamp=raw_str,
         normalized_utc=parsed_dt,
